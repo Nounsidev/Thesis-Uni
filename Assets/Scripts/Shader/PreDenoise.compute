@@ -1,0 +1,55 @@
+#pragma kernel Denoise3x3
+#pragma kernel NormalizeForSR
+
+Texture2D<float4> InputRT;
+SamplerState samplerInputRT;
+RWTexture2D<float4> OutputRT;
+
+float2 TexelSize; // (1.0 / width, 1.0 / height)
+float DenoiseMix; // 0.0 = raw, 0.5..0.85 = recommended
+float Contrast; // 1.0 = neutral, 1.15..1.35 = gentle boost
+float Brightness; // -0.1..+0.1 = subtle exposure shift
+
+[numthreads(8, 8, 1)]
+void Denoise3x3(uint3 id : SV_DispatchThreadID)
+{
+    uint w, h;
+    OutputRT.GetDimensions(w, h);
+    if (id.x >= w || id.y >= h)
+        return;
+
+    float2 uv = (id.xy + 0.5) * TexelSize;
+
+    // Center + 4 cardinal + 4 diagonal taps
+    float4 c = InputRT.SampleLevel(samplerInputRT, uv, 0);
+    float4 n = InputRT.SampleLevel(samplerInputRT, uv + float2(0, TexelSize.y), 0);
+    float4 s = InputRT.SampleLevel(samplerInputRT, uv - float2(0, TexelSize.y), 0);
+    float4 e = InputRT.SampleLevel(samplerInputRT, uv + float2(TexelSize.x, 0), 0);
+    float4 wTex = InputRT.SampleLevel(samplerInputRT, uv - float2(TexelSize.x, 0), 0);
+
+    float4 nw = InputRT.SampleLevel(samplerInputRT, uv + float2(-TexelSize.x, TexelSize.y), 0);
+    float4 ne = InputRT.SampleLevel(samplerInputRT, uv + float2(TexelSize.x, TexelSize.y), 0);
+    float4 sw = InputRT.SampleLevel(samplerInputRT, uv + float2(-TexelSize.x, -TexelSize.y), 0);
+    float4 se = InputRT.SampleLevel(samplerInputRT, uv + float2(TexelSize.x, -TexelSize.y), 0);
+
+    // Weighted kernel favoring center & orthogonal neighbors
+    float4 avg = (c * 4.0 + (n + s + e + wTex) * 2.0 + (nw + ne + sw + se) * 1.0) / 16.0;
+
+    OutputRT[id.xy] = lerp(c, avg, saturate(DenoiseMix));
+}
+
+[numthreads(8, 8, 1)]
+void NormalizeForSR(uint3 id : SV_DispatchThreadID)
+{
+    uint w, h;
+    OutputRT.GetDimensions(w, h);
+    if (id.x >= w || id.y >= h)
+        return;
+
+    float2 uv = (id.xy + 0.5) * TexelSize;
+    float4 col = InputRT.SampleLevel(samplerInputRT, uv, 0);
+
+    // Pivot around 0.5 mid-gray so QR modules stay clear without harsh binary clipping
+    col.rgb = (col.rgb - 0.5) * Contrast + 0.5 + Brightness;
+    OutputRT[id.xy] = float4(saturate(col.rgb), col.a);
+}

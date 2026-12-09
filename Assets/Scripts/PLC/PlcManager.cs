@@ -45,19 +45,44 @@ public class PlcManager : MonoBehaviour
         public const string M_Import = "M21";
         public const string M_AutoExportGuard = "M24";
         public const string M_QrOk = "M26";
+        public const string M_Busy = "M27";
         public const string M_MotionDone = "M28";
+        public const string M_StopAuto = "M29";
 
         // Slot Bits (M30..M38)
         public static readonly string[] M_Slots =
         {
-            "M30", "M31", "M32", "M33", "M34", "M35", "M36", "M37", "M38"
-        };
+        "M30", "M31", "M32", "M33", "M34", "M35", "M36", "M37", "M38"
+    };
 
         // Mirror Bits (M50..M53)
         public const string M_Mirror_50 = "M50";
         public const string M_Mirror_51 = "M51";
         public const string M_Mirror_52 = "M52";
         public const string M_Mirror_53 = "M53";
+
+        // Sequence & Target Data Registers (D)
+        public const string D_StepImport = "D8";
+        public const string D_StepExport = "D9";
+        public const string D_TargetX = "D10";
+        public const string D_TargetLift = "D11";
+        public const string D_TargetZ = "D12";
+
+        // Jog & Slot Selection Registers (D)
+        public const string D_JogActiveAxis = "D13";
+        public const string D_JogDirection = "D14";
+        public const string D_JogPulseCount = "D15";
+        public const string D_SelectedSlot = "D17";
+
+        // Jog Speed Registers (D)
+        public const string D_JogSpeedX = "D100";
+        public const string D_JogSpeedY = "D102";
+        public const string D_JogSpeedZ = "D104";
+
+        // Current Pulse Counter Registers (D)
+        public const string D_CurrentPulseX = "D8132";
+        public const string D_CurrentPulseZ = "D8134";
+        public const string D_CurrentPulseLift = "D8136";
     }
 
     [Header("UI References")]

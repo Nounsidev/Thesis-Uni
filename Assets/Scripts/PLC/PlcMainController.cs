@@ -5,6 +5,7 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using Addresses = PlcManager.PlcAddresses;
 
 public class PlcMainController : MonoBehaviour
 {
@@ -33,6 +34,8 @@ public class PlcMainController : MonoBehaviour
         public int currentPulseZ_D8134;
         public int currentPulseLift_D8136;
         public bool isRunM2;
+        public bool isAutoM3;
+        public bool isManualM4;
         public bool isJogM9;
         public bool isBusyM27;
         public bool isMoveDoneM28;
@@ -43,11 +46,24 @@ public class PlcMainController : MonoBehaviour
     [Header("References")]
     [SerializeField] private PlcManager plcManager;
 
-    [Header("System & Mode Buttons (Optional)")]
-    [SerializeField] private Button runButton;
-    [SerializeField] private Button stopButton;
-    [SerializeField] private Button jogModeButton;
-    [SerializeField] private Button homeButton;
+    [Header("Top Control Bar Buttons")]
+    [SerializeField] private Button runButton;              // Start (M0)
+    [SerializeField] private Button stopButton;             // Stop (M1)
+    [SerializeField] private Button homeButton;             // Home (M6)
+    [SerializeField] private Button viewModeButton;         // Switches text/state between Auto/Manual and Jog Mode
+    [SerializeField] private TextMeshProUGUI viewModeButtonLabel;
+    [SerializeField] private string autoManualViewText = "Auto / Manual";
+    [SerializeField] private string jogViewText = "Jog Mode";
+    [SerializeField] private Button autoManualToggleButton; // Single button toggling Auto (M3) / Manual (M4)
+    [SerializeField] private TextMeshProUGUI autoManualToggleLabel;
+
+    [Header("Auto & Manual System Controls (Optional)")]
+    [SerializeField] private Button stopAutoButton;           // Stop auto sequence (M29)
+    [SerializeField] private TMP_InputField slotNumberInput;  // Slot number field (1..9)
+    [SerializeField] private Button confirmSlotButton;        // Confirms entered slot number
+    [SerializeField] private TextMeshProUGUI selectedSlotLabel;
+    [SerializeField] private TextMeshProUGUI operationStatusText;
+    [SerializeField] private int slotIndexToPlcSlotOffset = 1; // StockSlot.slotIndex (0..8) -> PLC D17 (1..9)
 
     [Header("X Axis JOG UI (Optional)")]
     [SerializeField] private Button xRightButton;      // Move right (+1)
@@ -71,18 +87,12 @@ public class PlcMainController : MonoBehaviour
     [SerializeField] private Button zSpeedOkButton;
 
     [Header("JOG Mode & Pulse Count UI (Optional)")]
-    [SerializeField] private Toggle continuousModeToggle;
-    [SerializeField] private Toggle pulseModeToggle;
+    [SerializeField] private Toggle jogPulseModeToggle; // OFF = Continuous (M10), ON = Pulse Count (M11)
+    [SerializeField] private TextMeshProUGUI jogPulseModeLabel;
     [SerializeField] private TMP_InputField pulseCountInput;
     [SerializeField] private Button pulseCountOkButton;
 
-    [Header("JOG & Register Mapping")]
-    [SerializeField] private string activeAxisRegister = "D13";
-    [SerializeField] private string directionRegister = "D14";
-    [SerializeField] private string pulseCountRegister = "D15";
-    [SerializeField] private string speedXRegister = "D100";
-    [SerializeField] private string speedYRegister = "D102";
-    [SerializeField] private string speedZRegister = "D104";
+    [Header("JOG Defaults")]
     [SerializeField] private int defaultPulseCount = 500;
 
     [Header("Timing & Polling")]
@@ -93,16 +103,25 @@ public class PlcMainController : MonoBehaviour
     public event Action<MotionSnapshot> OnMotionSnapshotUpdated;
     public event Action<string, string, bool> OnSensorChanged;
     public event Action<string, string, bool> OnMBitChanged;
+    public event Action<bool> OnJogViewToggled;
+    public event Action<bool> OnAutoManualModeChanged; // true = Manual (M4), false = Auto (M3)
+    public event Action<int> OnSelectedSlotChanged;
 
     private Coroutine _pollRoutine;
     private readonly bool[] _lastSlotFull = new bool[9];
     private MotionSnapshot _latestSnapshot;
 
+    private bool _isJogViewActive;
+    private bool _isManualMode; // false = Auto (M3), true = Manual (M4)
+    private int _selectedSlotNumber = 1; // 1..9 for D17
     private JogRunMode _jogRunMode = JogRunMode.ContinuousHold;
     private int _configuredPulseCount = 500;
     private bool _isHoldingJog;
 
     public MotionSnapshot LatestSnapshot => _latestSnapshot;
+    public bool IsJogViewActive => _isJogViewActive;
+    public bool IsManualMode => _isManualMode;
+    public int SelectedSlotNumber => _selectedSlotNumber;
     public JogRunMode CurrentJogRunMode => _jogRunMode;
     public int ConfiguredPulseCount => _configuredPulseCount;
 
@@ -118,6 +137,16 @@ public class PlcMainController : MonoBehaviour
         {
             pulseCountInput.text = _configuredPulseCount.ToString();
         }
+
+        if (slotNumberInput != null)
+        {
+            slotNumberInput.text = _selectedSlotNumber.ToString();
+        }
+
+        UpdateViewModeButtonLabel();
+        UpdateAutoManualButtonLabel();
+        UpdateJogPulseModeLabel();
+        UpdateSelectedSlotUi();
     }
 
     private void OnEnable()
@@ -157,10 +186,13 @@ public class PlcMainController : MonoBehaviour
     {
         if (runButton != null) runButton.onClick.AddListener(TriggerRun);
         if (stopButton != null) stopButton.onClick.AddListener(TriggerStop);
-        if (jogModeButton != null) jogModeButton.onClick.AddListener(ToggleJogMode);
         if (homeButton != null) homeButton.onClick.AddListener(TriggerHome);
+        if (viewModeButton != null) viewModeButton.onClick.AddListener(ToggleJogMode);
+        if (autoManualToggleButton != null) autoManualToggleButton.onClick.AddListener(ToggleAutoManualMode);
 
-        // Hold-to-jog for continuous mode, single press for pulse mode
+        if (stopAutoButton != null) stopAutoButton.onClick.AddListener(StopAutoSequence);
+        if (confirmSlotButton != null) confirmSlotButton.onClick.AddListener(ConfirmSlotFromInput);
+
         BindHoldButton(xRightButton, JogAxis.X, +1);
         BindHoldButton(xLeftButton, JogAxis.X, -1);
         BindHoldButton(yOutButton, JogAxis.Lift, +1);
@@ -176,28 +208,28 @@ public class PlcMainController : MonoBehaviour
         if (ySpeedOkButton != null) ySpeedOkButton.onClick.AddListener(() => ApplyAxisSpeed(JogAxis.Lift));
         if (zSpeedOkButton != null) zSpeedOkButton.onClick.AddListener(() => ApplyAxisSpeed(JogAxis.Z));
 
-        if (continuousModeToggle != null)
+        if (jogPulseModeToggle != null)
         {
-            continuousModeToggle.onValueChanged.AddListener(OnContinuousToggleChanged);
-        }
-        if (pulseModeToggle != null)
-        {
-            pulseModeToggle.onValueChanged.AddListener(OnPulseToggleChanged);
+            jogPulseModeToggle.onValueChanged.AddListener(OnJogPulseModeToggleChanged);
         }
         if (pulseCountOkButton != null)
         {
             pulseCountOkButton.onClick.AddListener(ApplyPulseCount);
         }
 
-        SyncModeToggles();
+        SyncModeToggle();
     }
 
     private void UnbindUi()
     {
         if (runButton != null) runButton.onClick.RemoveListener(TriggerRun);
         if (stopButton != null) stopButton.onClick.RemoveListener(TriggerStop);
-        if (jogModeButton != null) jogModeButton.onClick.RemoveListener(ToggleJogMode);
         if (homeButton != null) homeButton.onClick.RemoveListener(TriggerHome);
+        if (viewModeButton != null) viewModeButton.onClick.RemoveListener(ToggleJogMode);
+        if (autoManualToggleButton != null) autoManualToggleButton.onClick.RemoveListener(ToggleAutoManualMode);
+
+        if (stopAutoButton != null) stopAutoButton.onClick.RemoveListener(StopAutoSequence);
+        if (confirmSlotButton != null) confirmSlotButton.onClick.RemoveListener(ConfirmSlotFromInput);
 
         UnbindHoldButton(xRightButton);
         UnbindHoldButton(xLeftButton);
@@ -214,8 +246,7 @@ public class PlcMainController : MonoBehaviour
         if (ySpeedOkButton != null) ySpeedOkButton.onClick.RemoveAllListeners();
         if (zSpeedOkButton != null) zSpeedOkButton.onClick.RemoveAllListeners();
 
-        if (continuousModeToggle != null) continuousModeToggle.onValueChanged.RemoveListener(OnContinuousToggleChanged);
-        if (pulseModeToggle != null) pulseModeToggle.onValueChanged.RemoveListener(OnPulseToggleChanged);
+        if (jogPulseModeToggle != null) jogPulseModeToggle.onValueChanged.RemoveListener(OnJogPulseModeToggleChanged);
         if (pulseCountOkButton != null) pulseCountOkButton.onClick.RemoveListener(ApplyPulseCount);
     }
 
@@ -253,12 +284,13 @@ public class PlcMainController : MonoBehaviour
         }
     }
 
-    // --- System & Mode Controls ---
+    // --- Top Bar System & Mode Switching ---
 
     public void TriggerRun()
     {
         if (plcManager == null || !plcManager.IsConnected) return;
-        plcManager.PulseMBit(PlcManager.PlcAddresses.M_Start, pulseDuration);
+        plcManager.PulseMBit(Addresses.M_Start, pulseDuration);
+        SetOperationStatus("Start (M0) pulsed.");
         Debug.Log("[PlcMainController] Pulsed Run (M0).");
     }
 
@@ -266,67 +298,168 @@ public class PlcMainController : MonoBehaviour
     {
         if (plcManager == null || !plcManager.IsConnected) return;
         StopActiveJog();
-        SetJogMode(false);
-        plcManager.PulseMBit(PlcManager.PlcAddresses.M_Stop, pulseDuration);
-        Debug.Log("[PlcMainController] Pulsed Stop (M1) and cleared JOG.");
-    }
-
-    public void ToggleJogMode()
-    {
-        if (plcManager == null || !plcManager.IsConnected) return;
-        bool currentJog = _latestSnapshot.isJogM9;
-        SetJogMode(!currentJog);
-    }
-
-    public void SetJogMode(bool enabled)
-    {
-        if (plcManager == null || !plcManager.IsConnected) return;
-        if (!enabled)
-        {
-            StopActiveJog();
-        }
-        plcManager.WriteMBit(PlcManager.PlcAddresses.M_Jog, enabled);
-        Debug.Log($"[PlcMainController] Jog Mode (M9) = {enabled}");
+        SetJogView(false);
+        plcManager.PulseMBit(Addresses.M_Stop, pulseDuration);
+        SetOperationStatus("Stop (M1) pulsed.");
+        Debug.Log("[PlcMainController] Pulsed Stop (M1) and exited JOG mode.");
     }
 
     public void TriggerHome()
     {
         if (plcManager == null || !plcManager.IsConnected) return;
-        plcManager.PulseMBit(PlcManager.PlcAddresses.M_Home, pulseDuration);
+        plcManager.PulseMBit(Addresses.M_Home, pulseDuration);
+        SetOperationStatus("Home (M6) pulsed.");
         Debug.Log("[PlcMainController] Pulsed Home (M6).");
+    }
+
+    public void ToggleJogMode()
+    {
+        SetJogView(!_isJogViewActive);
+    }
+
+    public void SetJogView(bool showJogDetail)
+    {
+        _isJogViewActive = showJogDetail;
+        if (!_isJogViewActive)
+        {
+            StopActiveJog();
+        }
+
+        if (plcManager != null && plcManager.IsConnected)
+        {
+            plcManager.WriteMBit(Addresses.M_Jog, _isJogViewActive);
+        }
+
+        UpdateViewModeButtonLabel();
+        OnJogViewToggled?.Invoke(_isJogViewActive);
+        SetOperationStatus(_isJogViewActive ? "Jog Mode active." : "Auto / Manual mode active.");
+    }
+
+    private void UpdateViewModeButtonLabel()
+    {
+        if (viewModeButtonLabel != null)
+        {
+            viewModeButtonLabel.text = _isJogViewActive ? autoManualViewText : jogViewText;
+        }
+    }
+
+    public void ToggleAutoManualMode()
+    {
+        SetManualMode(!_isManualMode);
+    }
+
+    public void SetManualMode(bool isManual)
+    {
+        _isManualMode = isManual;
+        UpdateAutoManualButtonLabel();
+        OnAutoManualModeChanged?.Invoke(_isManualMode);
+
+        if (plcManager != null && plcManager.IsConnected)
+        {
+            plcManager.WriteMBit(Addresses.M_Manual, _isManualMode);
+            plcManager.WriteMBit(Addresses.M_Auto, !_isManualMode);
+        }
+
+        SetOperationStatus(_isManualMode ? "Mode: Manual (M4)" : "Mode: Auto (M3)");
+    }
+
+    private void UpdateAutoManualButtonLabel()
+    {
+        if (autoManualToggleLabel != null)
+        {
+            autoManualToggleLabel.text = _isManualMode ? "Manual" : "Auto";
+        }
+    }
+
+    // --- Slot Selection ---
+
+    public void SelectSlotByIndex(int zeroBasedSlotIndex)
+    {
+        SelectSlotNumber(zeroBasedSlotIndex + slotIndexToPlcSlotOffset);
+    }
+
+    public void SelectSlotNumber(int plcSlotNumber)
+    {
+        _selectedSlotNumber = Mathf.Clamp(plcSlotNumber, 1, 9);
+        if (slotNumberInput != null)
+        {
+            slotNumberInput.SetTextWithoutNotify(_selectedSlotNumber.ToString());
+        }
+        UpdateSelectedSlotUi();
+        OnSelectedSlotChanged?.Invoke(_selectedSlotNumber);
+    }
+
+    public void ConfirmSlotFromInput()
+    {
+        if (slotNumberInput == null) return;
+
+        if (int.TryParse(slotNumberInput.text.Trim(), out int parsedSlot))
+        {
+            int clampedSlot = Mathf.Clamp(parsedSlot, 1, 9);
+            SelectSlotNumber(clampedSlot);
+
+            if (plcManager != null && plcManager.IsConnected)
+            {
+                plcManager.WriteDeviceRegister(Addresses.D_SelectedSlot, _selectedSlotNumber);
+            }
+
+            SetOperationStatus($"Slot {_selectedSlotNumber} confirmed.");
+            Debug.Log($"[PlcMainController] Confirmed Slot {_selectedSlotNumber}.");
+        }
+        else
+        {
+            SetOperationStatus("Enter a valid slot number (1..9).");
+            Debug.LogWarning("[PlcMainController] Invalid slot number input.");
+        }
+    }
+
+    private void UpdateSelectedSlotUi()
+    {
+        if (selectedSlotLabel != null)
+        {
+            selectedSlotLabel.text = $"Selected Slot: {_selectedSlotNumber}";
+        }
+    }
+
+    private void SetOperationStatus(string message)
+    {
+        if (operationStatusText != null)
+        {
+            operationStatusText.text = message;
+        }
     }
 
     // --- JOG Panel Controls ---
 
-    private void OnContinuousToggleChanged(bool isOn)
+    private void OnJogPulseModeToggleChanged(bool isPulseMode)
     {
-        if (!isOn) return;
-        SetJogRunMode(JogRunMode.ContinuousHold);
-    }
-
-    private void OnPulseToggleChanged(bool isOn)
-    {
-        if (!isOn) return;
-        SetJogRunMode(JogRunMode.PulseCount);
+        SetJogRunMode(isPulseMode ? JogRunMode.PulseCount : JogRunMode.ContinuousHold);
     }
 
     public void SetJogRunMode(JogRunMode mode)
     {
         StopActiveJog();
         _jogRunMode = mode;
-        SyncModeToggles();
+        SyncModeToggle();
+        UpdateJogPulseModeLabel();
         Debug.Log($"[PlcMainController] JOG Run Mode = {_jogRunMode}");
     }
 
-    private void SyncModeToggles()
+    private void SyncModeToggle()
     {
-        if (continuousModeToggle != null)
+        if (jogPulseModeToggle != null)
         {
-            continuousModeToggle.SetIsOnWithoutNotify(_jogRunMode == JogRunMode.ContinuousHold);
+            jogPulseModeToggle.SetIsOnWithoutNotify(_jogRunMode == JogRunMode.PulseCount);
         }
-        if (pulseModeToggle != null)
+    }
+
+    private void UpdateJogPulseModeLabel()
+    {
+        if (jogPulseModeLabel != null)
         {
-            pulseModeToggle.SetIsOnWithoutNotify(_jogRunMode == JogRunMode.PulseCount);
+            jogPulseModeLabel.text = _jogRunMode == JogRunMode.PulseCount
+                ? "Pulse (M11)"
+                : "Continuous (M10)";
         }
     }
 
@@ -339,9 +472,9 @@ public class PlcMainController : MonoBehaviour
             _configuredPulseCount = parsed;
             if (plcManager != null && plcManager.IsConnected)
             {
-                plcManager.WriteDeviceRegister(pulseCountRegister, _configuredPulseCount);
+                plcManager.WriteDeviceRegister(Addresses.D_JogPulseCount, _configuredPulseCount);
             }
-            Debug.Log($"[PlcMainController] Pulse count = {_configuredPulseCount} ({pulseCountRegister}).");
+            Debug.Log($"[PlcMainController] Pulse count = {_configuredPulseCount} ({Addresses.D_JogPulseCount}).");
         }
         else
         {
@@ -361,10 +494,10 @@ public class PlcMainController : MonoBehaviour
 
         string speedReg = axis switch
         {
-            JogAxis.X => speedXRegister,
-            JogAxis.Lift => speedYRegister,
-            JogAxis.Z => speedZRegister,
-            _ => speedXRegister
+            JogAxis.X => Addresses.D_JogSpeedX,
+            JogAxis.Lift => Addresses.D_JogSpeedY,
+            JogAxis.Z => Addresses.D_JogSpeedZ,
+            _ => Addresses.D_JogSpeedX
         };
 
         if (input == null) return;
@@ -387,8 +520,8 @@ public class PlcMainController : MonoBehaviour
     {
         if (plcManager == null || !plcManager.IsConnected) return;
 
-        plcManager.WriteDeviceRegister(activeAxisRegister, (int)axis);
-        plcManager.PulseMBit(PlcManager.PlcAddresses.M_Home, pulseDuration);
+        plcManager.WriteDeviceRegister(Addresses.D_JogActiveAxis, (int)axis);
+        plcManager.PulseMBit(Addresses.M_Home, pulseDuration);
         Debug.Log($"[PlcMainController] Set Home for axis {axis}.");
     }
 
@@ -402,20 +535,20 @@ public class PlcMainController : MonoBehaviour
 
         int dirSign = direction >= 0 ? 1 : -1;
 
-        plcManager.WriteMBit(PlcManager.PlcAddresses.M_Jog, true);
-        plcManager.WriteDeviceRegister(activeAxisRegister, (int)axis);
-        plcManager.WriteDeviceRegister(directionRegister, dirSign);
+        plcManager.WriteMBit(Addresses.M_Jog, true);
+        plcManager.WriteDeviceRegister(Addresses.D_JogActiveAxis, (int)axis);
+        plcManager.WriteDeviceRegister(Addresses.D_JogDirection, dirSign);
 
         if (_jogRunMode == JogRunMode.ContinuousHold)
         {
             _isHoldingJog = true;
-            plcManager.WriteMBit(PlcManager.PlcAddresses.M_JogContinuous_PLSV, true);
+            plcManager.WriteMBit(Addresses.M_JogContinuous_PLSV, true);
             Debug.Log($"[PlcMainController] Holding Continuous JOG on {axis} dir={dirSign} (M10=1).");
         }
         else
         {
-            plcManager.WriteDeviceRegister(pulseCountRegister, dirSign * _configuredPulseCount);
-            plcManager.PulseMBit(PlcManager.PlcAddresses.M_JogPulse_DRVI, pulseDuration);
+            plcManager.WriteDeviceRegister(Addresses.D_JogPulseCount, dirSign * _configuredPulseCount);
+            plcManager.PulseMBit(Addresses.M_JogPulse_DRVI, pulseDuration);
             Debug.Log($"[PlcMainController] Pulse JOG on {axis} pulses={dirSign * _configuredPulseCount} (M11 pulsed).");
         }
     }
@@ -433,8 +566,8 @@ public class PlcMainController : MonoBehaviour
         _isHoldingJog = false;
         if (plcManager == null || !plcManager.IsConnected) return;
 
-        plcManager.WriteMBit(PlcManager.PlcAddresses.M_JogContinuous_PLSV, false);
-        plcManager.WriteMBit(PlcManager.PlcAddresses.M_JogPulse_DRVI, false);
+        plcManager.WriteMBit(Addresses.M_JogContinuous_PLSV, false);
+        plcManager.WriteMBit(Addresses.M_JogPulse_DRVI, false);
     }
 
     // --- Connection & Polling ---
@@ -503,24 +636,32 @@ public class PlcMainController : MonoBehaviour
             return snap;
         }
 
-        plcManager.TryReadDeviceRegister("D8", out snap.stepImportD8);
-        plcManager.TryReadDeviceRegister("D9", out snap.stepExportD9);
-        plcManager.TryReadDeviceRegister("D10", out snap.targetX_D10);
-        plcManager.TryReadDeviceRegister("D11", out snap.targetLift_D11);
-        plcManager.TryReadDeviceRegister("D12", out snap.targetZ_D12);
-        plcManager.TryReadDeviceRegister("D8132", out snap.currentPulseX_D8132);
-        plcManager.TryReadDeviceRegister("D8134", out snap.currentPulseZ_D8134);
-        plcManager.TryReadDeviceRegister("D8136", out snap.currentPulseLift_D8136);
+        plcManager.TryReadDeviceRegister(Addresses.D_StepImport, out snap.stepImportD8);
+        plcManager.TryReadDeviceRegister(Addresses.D_StepExport, out snap.stepExportD9);
+        plcManager.TryReadDeviceRegister(Addresses.D_TargetX, out snap.targetX_D10);
+        plcManager.TryReadDeviceRegister(Addresses.D_TargetLift, out snap.targetLift_D11);
+        plcManager.TryReadDeviceRegister(Addresses.D_TargetZ, out snap.targetZ_D12);
+        plcManager.TryReadDeviceRegister(Addresses.D_CurrentPulseX, out snap.currentPulseX_D8132);
+        plcManager.TryReadDeviceRegister(Addresses.D_CurrentPulseZ, out snap.currentPulseZ_D8134);
+        plcManager.TryReadDeviceRegister(Addresses.D_CurrentPulseLift, out snap.currentPulseLift_D8136);
 
-        plcManager.TryGetMonitoredMState(PlcManager.PlcAddresses.M_Run, out snap.isRunM2);
-        plcManager.TryGetMonitoredMState(PlcManager.PlcAddresses.M_Jog, out snap.isJogM9);
-        plcManager.TryGetMonitoredMState("M27", out snap.isBusyM27);
-        plcManager.TryGetMonitoredMState(PlcManager.PlcAddresses.M_MotionDone, out snap.isMoveDoneM28);
-        plcManager.TryGetMonitoredMState(PlcManager.PlcAddresses.M_WarehouseFull, out snap.isWarehouseFullM19);
+        plcManager.TryGetMonitoredMState(Addresses.M_Run, out snap.isRunM2);
+        plcManager.TryGetMonitoredMState(Addresses.M_Auto, out snap.isAutoM3);
+        plcManager.TryGetMonitoredMState(Addresses.M_Manual, out snap.isManualM4);
+        plcManager.TryGetMonitoredMState(Addresses.M_Jog, out snap.isJogM9);
+        plcManager.TryGetMonitoredMState(Addresses.M_Busy, out snap.isBusyM27);
+        plcManager.TryGetMonitoredMState(Addresses.M_MotionDone, out snap.isMoveDoneM28);
+        plcManager.TryGetMonitoredMState(Addresses.M_WarehouseFull, out snap.isWarehouseFullM19);
 
-        for (int i = 0; i < PlcManager.PlcAddresses.M_Slots.Length; i++)
+        if (snap.isManualM4 != _isManualMode)
         {
-            string slotBit = PlcManager.PlcAddresses.M_Slots[i];
+            _isManualMode = snap.isManualM4;
+            UpdateAutoManualButtonLabel();
+        }
+
+        for (int i = 0; i < Addresses.M_Slots.Length; i++)
+        {
+            string slotBit = Addresses.M_Slots[i];
             plcManager.TryGetMonitoredMState(slotBit, out snap.slotFullM30ToM38[i]);
 
             if (snap.slotFullM30ToM38[i] != _lastSlotFull[i])
@@ -535,33 +676,7 @@ public class PlcMainController : MonoBehaviour
         return snap;
     }
 
-    // --- Manual Slot & Auto Sequence Controls ---
-
-    public bool MoveManualImportToSlot(int slotNumber)
-    {
-        if (!ValidateManualSlotPreconditions(slotNumber, isImport: true))
-        {
-            return false;
-        }
-
-        plcManager.WriteDeviceRegister("D17", slotNumber);
-        plcManager.PulseMBit(PlcManager.PlcAddresses.M_Import, pulseDuration);
-        Debug.Log($"[PlcMainController] Manual Import started for Slot {slotNumber} (D17={slotNumber}, pulsed M21).");
-        return true;
-    }
-
-    public bool MoveManualExportFromSlot(int slotNumber)
-    {
-        if (!ValidateManualSlotPreconditions(slotNumber, isImport: false))
-        {
-            return false;
-        }
-
-        plcManager.WriteDeviceRegister("D17", slotNumber);
-        plcManager.PulseMBit(PlcManager.PlcAddresses.M_Export, pulseDuration);
-        Debug.Log($"[PlcMainController] Manual Export started for Slot {slotNumber} (D17={slotNumber}, pulsed M20).");
-        return true;
-    }
+    // --- Auto Sequence Controls ---
 
     public bool StartAutoSequence(bool importMode)
     {
@@ -571,23 +686,23 @@ public class PlcMainController : MonoBehaviour
             return false;
         }
 
-        if (plcManager.TryGetMonitoredMState(PlcManager.PlcAddresses.M_Run, out bool isRun) && !isRun)
+        if (plcManager.TryGetMonitoredMState(Addresses.M_Run, out bool isRun) && !isRun)
         {
             Debug.LogWarning("[PlcMainController] M2 (Run) is OFF.");
             return false;
         }
 
-        if (importMode && plcManager.TryGetMonitoredMState(PlcManager.PlcAddresses.M_WarehouseFull, out bool isFull) && isFull)
+        if (importMode && plcManager.TryGetMonitoredMState(Addresses.M_WarehouseFull, out bool isFull) && isFull)
         {
             Debug.LogWarning("[PlcMainController] Cannot start Auto Import: M19 (Warehouse Full) is ON.");
             return false;
         }
 
-        plcManager.WriteMBit(PlcManager.PlcAddresses.M_Auto, true);
-        plcManager.WriteMBit(PlcManager.PlcAddresses.M_Manual, false);
+        SetManualMode(false);
 
-        string triggerBit = importMode ? PlcManager.PlcAddresses.M_Import : PlcManager.PlcAddresses.M_Export;
+        string triggerBit = importMode ? Addresses.M_Import : Addresses.M_Export;
         plcManager.PulseMBit(triggerBit, pulseDuration);
+        SetOperationStatus($"Auto {(importMode ? "Import" : "Export")} started.");
         Debug.Log($"[PlcMainController] Auto {(importMode ? "Import" : "Export")} triggered via {triggerBit}.");
         return true;
     }
@@ -595,7 +710,8 @@ public class PlcMainController : MonoBehaviour
     public void StopAutoSequence()
     {
         if (plcManager == null || !plcManager.IsConnected) return;
-        plcManager.PulseMBit("M29", pulseDuration);
+        plcManager.PulseMBit(Addresses.M_StopAuto, pulseDuration);
+        SetOperationStatus("Auto sequence stop (M29) pulsed.");
         Debug.Log("[PlcMainController] Pulsed M29 to stop Auto sequence.");
     }
 
@@ -603,22 +719,22 @@ public class PlcMainController : MonoBehaviour
     {
         string[] xAddresses =
         {
-            PlcManager.PlcAddresses.X_Conveyor_000,
-            PlcManager.PlcAddresses.X_Conveyor_001,
-            PlcManager.PlcAddresses.X_Limit_002_HomeX,
-            PlcManager.PlcAddresses.X_Limit_003,
-            PlcManager.PlcAddresses.X_Limit_004_HomeZ,
-            PlcManager.PlcAddresses.X_Limit_005,
-            PlcManager.PlcAddresses.X_Limit_006,
-            PlcManager.PlcAddresses.X_Limit_007,
-            PlcManager.PlcAddresses.X_Sensor_010
+            Addresses.X_Conveyor_000,
+            Addresses.X_Conveyor_001,
+            Addresses.X_Limit_002_HomeX,
+            Addresses.X_Limit_003,
+            Addresses.X_Limit_004_HomeZ,
+            Addresses.X_Limit_005,
+            Addresses.X_Limit_006,
+            Addresses.X_Limit_007,
+            Addresses.X_Sensor_010
         };
 
         string[] mMirrorAddresses =
         {
-            PlcManager.PlcAddresses.M_Mirror_50,
-            PlcManager.PlcAddresses.M_Mirror_51,
-            PlcManager.PlcAddresses.M_Mirror_53
+            Addresses.M_Mirror_50,
+            Addresses.M_Mirror_51,
+            Addresses.M_Mirror_53
         };
 
         Dictionary<string, bool> states = new Dictionary<string, bool>(xAddresses.Length + mMirrorAddresses.Length);
@@ -640,65 +756,5 @@ public class PlcMainController : MonoBehaviour
         }
 
         return states;
-    }
-
-    private bool ValidateManualSlotPreconditions(int slotNumber, bool isImport)
-    {
-        if (plcManager == null || !plcManager.IsConnected)
-        {
-            Debug.LogWarning("[PlcMainController] PLC not connected.");
-            return false;
-        }
-
-        if (slotNumber < 1 || slotNumber > 9)
-        {
-            Debug.LogWarning("[PlcMainController] Slot number must be in range 1..9.");
-            return false;
-        }
-
-        if (plcManager.TryGetMonitoredMState(PlcManager.PlcAddresses.M_Run, out bool isRun) && !isRun)
-        {
-            Debug.LogWarning("[PlcMainController] Cannot execute: M2 (Run) is OFF.");
-            return false;
-        }
-
-        if (plcManager.TryGetMonitoredMState(PlcManager.PlcAddresses.M_Manual, out bool isManual) && !isManual)
-        {
-            Debug.LogWarning("[PlcMainController] Cannot execute: M4 (Manual) is OFF.");
-            return false;
-        }
-
-        if (plcManager.TryGetMonitoredMState("M27", out bool isBusy) && isBusy)
-        {
-            Debug.LogWarning("[PlcMainController] Cannot execute: M27 (Busy in process) is already ON.");
-            return false;
-        }
-
-        if (isImport)
-        {
-            if (plcManager.TryGetMonitoredMState(PlcManager.PlcAddresses.M_WarehouseFull, out bool isFull) && isFull)
-            {
-                Debug.LogWarning("[PlcMainController] Cannot import: M19 (Warehouse Full) is ON.");
-                return false;
-            }
-
-            plcManager.TryReadDeviceRegister("D8", out int stepImport);
-            if (stepImport != 0)
-            {
-                Debug.LogWarning($"[PlcMainController] Cannot start import: D8 step is {stepImport} (expected 0).");
-                return false;
-            }
-        }
-        else
-        {
-            plcManager.TryReadDeviceRegister("D9", out int stepExport);
-            if (stepExport != 0)
-            {
-                Debug.LogWarning($"[PlcMainController] Cannot start export: D9 step is {stepExport} (expected 0).");
-                return false;
-            }
-        }
-
-        return true;
     }
 }

@@ -1,11 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using SmartWarehouse.Inventory;
 using SmartWarehouse.Logging;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
+using Addresses = PlcManager.PlcAddresses;
 
 public class ProductExportManager : MonoBehaviour
 {
@@ -20,7 +20,7 @@ public class ProductExportManager : MonoBehaviour
 
     [Header("References")]
     [SerializeField] private ActiveLayout activeLayout;
-    [SerializeField] private PlcMainController plcMainController;
+    [SerializeField] private PlcManager plcManager;
 
     [Header("UI Controls")]
     [SerializeField] private TMP_InputField productIdInput;
@@ -28,7 +28,8 @@ public class ProductExportManager : MonoBehaviour
     [SerializeField] private TextMeshProUGUI statusText;
 
     [Header("Export Settings")]
-    [SerializeField] private int slotIndexToPlcSlotOffset = 1; 
+    [SerializeField] private int slotIndexToPlcSlotOffset = 1;
+    [SerializeField] private float pulseDuration = 0.15f;
     [SerializeField] private bool removeFromLayoutOnDispatch = true;
 
     public event Action<ExportCandidate, int> OnProductExportStarted;
@@ -40,9 +41,9 @@ public class ProductExportManager : MonoBehaviour
             activeLayout = FindAnyObjectByType<ActiveLayout>();
         }
 
-        if (plcMainController == null)
+        if (plcManager == null)
         {
-            plcMainController = FindAnyObjectByType<PlcMainController>();
+            plcManager = FindAnyObjectByType<PlcManager>();
         }
     }
 
@@ -70,7 +71,7 @@ public class ProductExportManager : MonoBehaviour
 
     /// <summary>
     /// Selects the matching StorageItem with the earliest expiration date first,
-    /// then sends D17 + M20 via PlcMainController and updates ActiveLayout.
+    /// dispatches D17 + M20 via PlcManager, and updates ActiveLayout.
     /// </summary>
     public bool ExportProduct(string itemId)
     {
@@ -86,12 +87,6 @@ public class ProductExportManager : MonoBehaviour
             return false;
         }
 
-        if (plcMainController == null)
-        {
-            SetStatus("PlcMainController reference missing.", isError: true);
-            return false;
-        }
-
         if (!TrySelectCandidate(itemId.Trim(), out ExportCandidate chosen))
         {
             SetStatus($"No '{itemId.Trim()}' found in stock.", isError: true);
@@ -99,11 +94,9 @@ public class ProductExportManager : MonoBehaviour
         }
 
         int plcSlotNumber = chosen.slot.slotIndex + slotIndexToPlcSlotOffset;
-        bool dispatched = plcMainController.MoveManualExportFromSlot(plcSlotNumber);
-
-        if (!dispatched)
+        if (!DispatchExportToPlc(plcSlotNumber, out string failReason))
         {
-            SetStatus($"PLC rejected export for Slot {plcSlotNumber} (check Run/Manual/Busy/D9).", isError: true);
+            SetStatus(failReason, isError: true);
             return false;
         }
 
@@ -112,9 +105,54 @@ public class ProductExportManager : MonoBehaviour
             activeLayout.RemoveFromWarehouse(chosen.item, chosen.shelf.shelfId, chosen.slot.slotIndex);
         }
 
+        TransactionManager.Instance?.RecordTransaction(chosen.item, TransactionActionType.OUT);
+        LogManager.Instance?.LogEvent(
+            LogCategory.QRScanner_Event,
+            $"Exported '{chosen.item.itemId}' (exp={chosen.expiredDate:yyyy-MM-dd}) from Shelf {chosen.shelf.shelfId}, Slot {plcSlotNumber}.");
+
         OnProductExportStarted?.Invoke(chosen, plcSlotNumber);
         SetStatus($"Exporting '{chosen.item.itemId}' (earliest expiry) -> Shelf {chosen.shelf.shelfId}, Slot {plcSlotNumber}.", isError: false);
         Debug.Log($"[ProductExportManager] Exported '{chosen.item.itemId}' (exp={chosen.expiredDate:yyyy-MM-dd}) from Shelf {chosen.shelf.shelfId}, StockSlot {chosen.slot.slotIndex} (PLC Slot {plcSlotNumber}).");
+        return true;
+    }
+
+    private bool DispatchExportToPlc(int slotNumber, out string failReason)
+    {
+        failReason = string.Empty;
+
+        if (plcManager == null || !plcManager.IsConnected)
+        {
+            failReason = "PLC not connected.";
+            return false;
+        }
+
+        if (slotNumber < 1 || slotNumber > 9)
+        {
+            failReason = $"Slot number {slotNumber} out of range (1..9).";
+            return false;
+        }
+
+        if (plcManager.TryGetMonitoredMState(Addresses.M_Run, out bool isRun) && !isRun)
+        {
+            failReason = "Cannot export: M2 (Run) is OFF.";
+            return false;
+        }
+
+        if (plcManager.TryGetMonitoredMState(Addresses.M_Busy, out bool isBusy) && isBusy)
+        {
+            failReason = "Cannot export: M27 (Busy in process) is ON.";
+            return false;
+        }
+
+        plcManager.TryReadDeviceRegister(Addresses.D_StepExport, out int stepExport);
+        if (stepExport != 0)
+        {
+            failReason = $"Cannot export: D9 export step is {stepExport} (expected 0).";
+            return false;
+        }
+
+        plcManager.WriteDeviceRegister(Addresses.D_SelectedSlot, slotNumber);
+        plcManager.PulseMBit(Addresses.M_Export, pulseDuration);
         return true;
     }
 

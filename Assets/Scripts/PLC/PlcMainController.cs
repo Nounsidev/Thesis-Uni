@@ -1,25 +1,37 @@
 ﻿using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using SmartWarehouse.Inventory;
 using TMPro;
 using UnityEngine;
-using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using Addresses = PlcManager.PlcAddresses;
 
 public class PlcMainController : MonoBehaviour
 {
-    public enum JogAxis
+    public enum QueueOperationType
     {
-        X = 0,    // X Axis: Move right (+1) / Move left (-1)
-        Lift = 1, // Lift / Y Axis: Move out (+1) / Move in (-1)
-        Z = 2     // Z Axis: Move up (+1) / Move down (-1)
+        Import = 0,
+        Export = 1
     }
 
-    public enum JogRunMode
+    public enum QueueSourceMode
     {
-        ContinuousHold = 0, // Continuous jog (Hold to move) -> M10 (PLSV)
-        PulseCount = 1      // Pulse jog (Enter pulse count) -> M11 (DRVI)
+        Auto = 0,
+        ManualSlot = 1
+    }
+
+    [Serializable]
+    public struct QueueTask
+    {
+        public int taskId;
+        public QueueOperationType operation;
+        public QueueSourceMode sourceMode;
+        public string productId;
+        public int quantity;
+        public int manualSlotNumber; // 1..9 when sourceMode == ManualSlot
     }
 
     [Serializable]
@@ -45,55 +57,46 @@ public class PlcMainController : MonoBehaviour
 
     [Header("References")]
     [SerializeField] private PlcManager plcManager;
+    [SerializeField] private PlcJogController jogController;
+    [SerializeField] private ActiveLayout activeLayout;
 
     [Header("Top Control Bar Buttons")]
-    [SerializeField] private Button runButton;              // Start (M0)
-    [SerializeField] private Button stopButton;             // Stop (M1)
+    [SerializeField] private Button runButton;              // Master Start override (M0)
+    [SerializeField] private Button stopButton;             // Master Stop override (M1)
     [SerializeField] private Button homeButton;             // Home (M6)
-    [SerializeField] private Button viewModeButton;         // Switches text/state between Auto/Manual and Jog Mode
-    [SerializeField] private TextMeshProUGUI viewModeButtonLabel;
-    [SerializeField] private string autoManualViewText = "Auto / Manual";
-    [SerializeField] private string jogViewText = "Jog Mode";
     [SerializeField] private Button autoManualToggleButton; // Single button toggling Auto (M3) / Manual (M4)
     [SerializeField] private TextMeshProUGUI autoManualToggleLabel;
 
-    [Header("Auto & Manual System Controls (Optional)")]
-    [SerializeField] private Button stopAutoButton;           // Stop auto sequence (M29)
-    [SerializeField] private TMP_InputField slotNumberInput;  // Slot number field (1..9)
-    [SerializeField] private Button confirmSlotButton;        // Confirms entered slot number
-    [SerializeField] private TextMeshProUGUI selectedSlotLabel;
-    [SerializeField] private TextMeshProUGUI operationStatusText;
+    [Header("Mode Panels")]
+    [SerializeField] private GameObject autoPanel;
+    [SerializeField] private GameObject manualPanel;
+
+    [Header("Auto Mode UI")]
+    [SerializeField] private TMP_InputField autoProductIdInput;
+    [SerializeField] private TMP_InputField autoQuantityInput;
+
+    [Header("Manual Mode UI")]
+    [SerializeField] private TextMeshProUGUI manualSelectedSlotText;
+    [SerializeField] private string manualSlotFormat = "Selected Slot: {0}";
+
+    [Header("Warning UI")]
+    [SerializeField] private TextMeshProUGUI warningText;
+
+    [Header("Slot Selection")]
     [SerializeField] private int slotIndexToPlcSlotOffset = 1; // StockSlot.slotIndex (0..8) -> PLC D17 (1..9)
 
-    [Header("X Axis JOG UI (Optional)")]
-    [SerializeField] private Button xRightButton;      // Move right (+1)
-    [SerializeField] private Button xLeftButton;       // Move left (-1)
-    [SerializeField] private Button xSetHomeButton;
-    [SerializeField] private TMP_InputField xSpeedInput;
-    [SerializeField] private Button xSpeedOkButton;
-
-    [Header("Y / Lift Axis JOG UI (Optional)")]
-    [SerializeField] private Button yOutButton;        // Move out (+1)
-    [SerializeField] private Button yInButton;         // Move in (-1)
-    [SerializeField] private Button ySetHomeButton;
-    [SerializeField] private TMP_InputField ySpeedInput;
-    [SerializeField] private Button ySpeedOkButton;
-
-    [Header("Z Axis JOG UI (Optional)")]
-    [SerializeField] private Button zUpButton;         // Move up (+1)
-    [SerializeField] private Button zDownButton;       // Move down (-1)
-    [SerializeField] private Button zSetHomeButton;
-    [SerializeField] private TMP_InputField zSpeedInput;
-    [SerializeField] private Button zSpeedOkButton;
-
-    [Header("JOG Mode & Pulse Count UI (Optional)")]
-    [SerializeField] private Toggle jogPulseModeToggle; // OFF = Continuous (M10), ON = Pulse Count (M11)
-    [SerializeField] private TextMeshProUGUI jogPulseModeLabel;
-    [SerializeField] private TMP_InputField pulseCountInput;
-    [SerializeField] private Button pulseCountOkButton;
-
-    [Header("JOG Defaults")]
-    [SerializeField] private int defaultPulseCount = 500;
+    [Header("Command Queue Pacing & Controls")]
+    [Tooltip("Delay in seconds between queued commands so tasks run slowly/deliberately.")]
+    [SerializeField] private float commandDelaySeconds = 1.5f;
+    [SerializeField] private float completionPollInterval = 0.1f;
+    [SerializeField] private bool waitForPlcCompletion = true;
+    [SerializeField] private float maxWaitSecondsPerTask = 60f;
+    [SerializeField] private bool autoStartQueue = true;
+    [SerializeField] private Button clearQueueButton;
+    [Tooltip("Multi-line text displaying each command on its own line (e.g., 'Export 2 fish cans – Processing').")]
+    [SerializeField] private TextMeshProUGUI queueListText;
+    [SerializeField] private string processingStatusLabel = "Processing";
+    [SerializeField] private string waitingStatusLabel = "Waiting";
 
     [Header("Timing & Polling")]
     [SerializeField] private float pulseDuration = 0.15f;
@@ -103,27 +106,47 @@ public class PlcMainController : MonoBehaviour
     public event Action<MotionSnapshot> OnMotionSnapshotUpdated;
     public event Action<string, string, bool> OnSensorChanged;
     public event Action<string, string, bool> OnMBitChanged;
-    public event Action<bool> OnJogViewToggled;
     public event Action<bool> OnAutoManualModeChanged; // true = Manual (M4), false = Auto (M3)
     public event Action<int> OnSelectedSlotChanged;
+    public event Action<IReadOnlyList<QueueTask>, QueueTask?> OnQueueChanged;
+    public event Action<QueueTask> OnTaskStarted;
+    public event Action<QueueTask> OnTaskCompleted;
+    public event Action<QueueTask, string> OnTaskFailed;
 
     private Coroutine _pollRoutine;
+    private Coroutine _queueRoutine;
     private readonly bool[] _lastSlotFull = new bool[9];
-    private MotionSnapshot _latestSnapshot;
+    private readonly Queue<QueueTask> _pendingTasks = new Queue<QueueTask>();
+    private readonly List<QueueTask> _snapshotList = new List<QueueTask>();
+    private readonly StringBuilder _queueListBuilder = new StringBuilder();
 
-    private bool _isJogViewActive;
+    private MotionSnapshot _latestSnapshot;
+    private QueueTask? _activeTask;
+    private int _nextTaskId = 1;
+    private bool _isQueuePaused;
+    private bool _skipDelayForNextTask;
+
     private bool _isManualMode; // false = Auto (M3), true = Manual (M4)
+    private bool _isMasterStopped;
     private int _selectedSlotNumber = 1; // 1..9 for D17
-    private JogRunMode _jogRunMode = JogRunMode.ContinuousHold;
-    private int _configuredPulseCount = 500;
-    private bool _isHoldingJog;
 
     public MotionSnapshot LatestSnapshot => _latestSnapshot;
-    public bool IsJogViewActive => _isJogViewActive;
     public bool IsManualMode => _isManualMode;
+    public bool IsMasterStopped => _isMasterStopped;
     public int SelectedSlotNumber => _selectedSlotNumber;
-    public JogRunMode CurrentJogRunMode => _jogRunMode;
-    public int ConfiguredPulseCount => _configuredPulseCount;
+    public int PendingQueueCount => _pendingTasks.Count;
+    public bool IsQueuePaused => _isQueuePaused;
+    public bool IsQueueProcessing => _activeTask.HasValue;
+    public QueueTask? ActiveQueueTask => _activeTask;
+    public string AutoProductId => autoProductIdInput != null ? autoProductIdInput.text.Trim() : string.Empty;
+
+    public bool TryGetAutoQuantity(out int quantity)
+    {
+        quantity = 0;
+        return autoQuantityInput != null &&
+               int.TryParse(autoQuantityInput.text.Trim(), out quantity) &&
+               quantity > 0;
+    }
 
     private void Awake()
     {
@@ -132,21 +155,21 @@ public class PlcMainController : MonoBehaviour
             plcManager = FindAnyObjectByType<PlcManager>();
         }
 
-        _configuredPulseCount = Mathf.Max(1, defaultPulseCount);
-        if (pulseCountInput != null)
+        if (jogController == null)
         {
-            pulseCountInput.text = _configuredPulseCount.ToString();
+            jogController = FindAnyObjectByType<PlcJogController>();
         }
 
-        if (slotNumberInput != null)
+        if (activeLayout == null)
         {
-            slotNumberInput.text = _selectedSlotNumber.ToString();
+            activeLayout = FindAnyObjectByType<ActiveLayout>();
         }
 
-        UpdateViewModeButtonLabel();
+        ClearWarning();
+        RefreshModePanels(_isManualMode);
         UpdateAutoManualButtonLabel();
-        UpdateJogPulseModeLabel();
-        UpdateSelectedSlotUi();
+        RefreshManualSlotLabel(_selectedSlotNumber);
+        RefreshQueueUi();
     }
 
     private void OnEnable()
@@ -165,13 +188,24 @@ public class PlcMainController : MonoBehaviour
                 HandleConnected();
             }
         }
+
+        if (autoStartQueue && _queueRoutine == null)
+        {
+            _queueRoutine = StartCoroutine(ProcessQueueLoop());
+        }
     }
 
     private void OnDisable()
     {
-        StopActiveJog();
+        jogController?.StopActiveJog();
         UnbindUi();
         StopPolling();
+
+        if (_queueRoutine != null)
+        {
+            StopCoroutine(_queueRoutine);
+            _queueRoutine = null;
+        }
 
         if (plcManager != null)
         {
@@ -187,37 +221,8 @@ public class PlcMainController : MonoBehaviour
         if (runButton != null) runButton.onClick.AddListener(TriggerRun);
         if (stopButton != null) stopButton.onClick.AddListener(TriggerStop);
         if (homeButton != null) homeButton.onClick.AddListener(TriggerHome);
-        if (viewModeButton != null) viewModeButton.onClick.AddListener(ToggleJogMode);
         if (autoManualToggleButton != null) autoManualToggleButton.onClick.AddListener(ToggleAutoManualMode);
-
-        if (stopAutoButton != null) stopAutoButton.onClick.AddListener(StopAutoSequence);
-        if (confirmSlotButton != null) confirmSlotButton.onClick.AddListener(ConfirmSlotFromInput);
-
-        BindHoldButton(xRightButton, JogAxis.X, +1);
-        BindHoldButton(xLeftButton, JogAxis.X, -1);
-        BindHoldButton(yOutButton, JogAxis.Lift, +1);
-        BindHoldButton(yInButton, JogAxis.Lift, -1);
-        BindHoldButton(zUpButton, JogAxis.Z, +1);
-        BindHoldButton(zDownButton, JogAxis.Z, -1);
-
-        if (xSetHomeButton != null) xSetHomeButton.onClick.AddListener(() => SetHomeAxis(JogAxis.X));
-        if (ySetHomeButton != null) ySetHomeButton.onClick.AddListener(() => SetHomeAxis(JogAxis.Lift));
-        if (zSetHomeButton != null) zSetHomeButton.onClick.AddListener(() => SetHomeAxis(JogAxis.Z));
-
-        if (xSpeedOkButton != null) xSpeedOkButton.onClick.AddListener(() => ApplyAxisSpeed(JogAxis.X));
-        if (ySpeedOkButton != null) ySpeedOkButton.onClick.AddListener(() => ApplyAxisSpeed(JogAxis.Lift));
-        if (zSpeedOkButton != null) zSpeedOkButton.onClick.AddListener(() => ApplyAxisSpeed(JogAxis.Z));
-
-        if (jogPulseModeToggle != null)
-        {
-            jogPulseModeToggle.onValueChanged.AddListener(OnJogPulseModeToggleChanged);
-        }
-        if (pulseCountOkButton != null)
-        {
-            pulseCountOkButton.onClick.AddListener(ApplyPulseCount);
-        }
-
-        SyncModeToggle();
+        if (clearQueueButton != null) clearQueueButton.onClick.AddListener(CancelCurrentAndClearQueue);
     }
 
     private void UnbindUi()
@@ -225,63 +230,8 @@ public class PlcMainController : MonoBehaviour
         if (runButton != null) runButton.onClick.RemoveListener(TriggerRun);
         if (stopButton != null) stopButton.onClick.RemoveListener(TriggerStop);
         if (homeButton != null) homeButton.onClick.RemoveListener(TriggerHome);
-        if (viewModeButton != null) viewModeButton.onClick.RemoveListener(ToggleJogMode);
         if (autoManualToggleButton != null) autoManualToggleButton.onClick.RemoveListener(ToggleAutoManualMode);
-
-        if (stopAutoButton != null) stopAutoButton.onClick.RemoveListener(StopAutoSequence);
-        if (confirmSlotButton != null) confirmSlotButton.onClick.RemoveListener(ConfirmSlotFromInput);
-
-        UnbindHoldButton(xRightButton);
-        UnbindHoldButton(xLeftButton);
-        UnbindHoldButton(yOutButton);
-        UnbindHoldButton(yInButton);
-        UnbindHoldButton(zUpButton);
-        UnbindHoldButton(zDownButton);
-
-        if (xSetHomeButton != null) xSetHomeButton.onClick.RemoveAllListeners();
-        if (ySetHomeButton != null) ySetHomeButton.onClick.RemoveAllListeners();
-        if (zSetHomeButton != null) zSetHomeButton.onClick.RemoveAllListeners();
-
-        if (xSpeedOkButton != null) xSpeedOkButton.onClick.RemoveAllListeners();
-        if (ySpeedOkButton != null) ySpeedOkButton.onClick.RemoveAllListeners();
-        if (zSpeedOkButton != null) zSpeedOkButton.onClick.RemoveAllListeners();
-
-        if (jogPulseModeToggle != null) jogPulseModeToggle.onValueChanged.RemoveListener(OnJogPulseModeToggleChanged);
-        if (pulseCountOkButton != null) pulseCountOkButton.onClick.RemoveListener(ApplyPulseCount);
-    }
-
-    private void BindHoldButton(Button button, JogAxis axis, int direction)
-    {
-        if (button == null) return;
-
-        EventTrigger trigger = button.GetComponent<EventTrigger>();
-        if (trigger == null)
-        {
-            trigger = button.gameObject.AddComponent<EventTrigger>();
-        }
-        trigger.triggers.Clear();
-
-        EventTrigger.Entry pointerDown = new EventTrigger.Entry { eventID = EventTriggerType.PointerDown };
-        pointerDown.callback.AddListener(_ => OnJogButtonPressed(axis, direction));
-        trigger.triggers.Add(pointerDown);
-
-        EventTrigger.Entry pointerUp = new EventTrigger.Entry { eventID = EventTriggerType.PointerUp };
-        pointerUp.callback.AddListener(_ => OnJogButtonReleased(axis));
-        trigger.triggers.Add(pointerUp);
-
-        EventTrigger.Entry pointerExit = new EventTrigger.Entry { eventID = EventTriggerType.PointerExit };
-        pointerExit.callback.AddListener(_ => OnJogButtonReleased(axis));
-        trigger.triggers.Add(pointerExit);
-    }
-
-    private void UnbindHoldButton(Button button)
-    {
-        if (button == null) return;
-        EventTrigger trigger = button.GetComponent<EventTrigger>();
-        if (trigger != null)
-        {
-            trigger.triggers.Clear();
-        }
+        if (clearQueueButton != null) clearQueueButton.onClick.RemoveListener(CancelCurrentAndClearQueue);
     }
 
     // --- Top Bar System & Mode Switching ---
@@ -289,58 +239,37 @@ public class PlcMainController : MonoBehaviour
     public void TriggerRun()
     {
         if (plcManager == null || !plcManager.IsConnected) return;
+
+        ClearWarning();
+        _isMasterStopped = false;
+        plcManager.WriteMBit(Addresses.M_StopAuto, false);
+        plcManager.WriteMBit(Addresses.M_Manual, _isManualMode);
+        plcManager.WriteMBit(Addresses.M_Auto, !_isManualMode);
         plcManager.PulseMBit(Addresses.M_Start, pulseDuration);
-        SetOperationStatus("Start (M0) pulsed.");
-        Debug.Log("[PlcMainController] Pulsed Run (M0).");
+
+        ResumeQueue();
+        Debug.Log($"[PlcMainController] Master Start (M0) override in {(_isManualMode ? "Manual" : "Auto")} mode.");
     }
 
     public void TriggerStop()
     {
         if (plcManager == null || !plcManager.IsConnected) return;
-        StopActiveJog();
-        SetJogView(false);
+
+        _isMasterStopped = true;
+        jogController?.StopActiveJog();
+        PauseQueue();
+
+        plcManager.WriteMBit(Addresses.M_StopAuto, true);
         plcManager.PulseMBit(Addresses.M_Stop, pulseDuration);
-        SetOperationStatus("Stop (M1) pulsed.");
-        Debug.Log("[PlcMainController] Pulsed Stop (M1) and exited JOG mode.");
+
+        Debug.Log($"[PlcMainController] Master Stop (M1) override across {(_isManualMode ? "Manual" : "Auto")} mode.");
     }
 
     public void TriggerHome()
     {
         if (plcManager == null || !plcManager.IsConnected) return;
         plcManager.PulseMBit(Addresses.M_Home, pulseDuration);
-        SetOperationStatus("Home (M6) pulsed.");
         Debug.Log("[PlcMainController] Pulsed Home (M6).");
-    }
-
-    public void ToggleJogMode()
-    {
-        SetJogView(!_isJogViewActive);
-    }
-
-    public void SetJogView(bool showJogDetail)
-    {
-        _isJogViewActive = showJogDetail;
-        if (!_isJogViewActive)
-        {
-            StopActiveJog();
-        }
-
-        if (plcManager != null && plcManager.IsConnected)
-        {
-            plcManager.WriteMBit(Addresses.M_Jog, _isJogViewActive);
-        }
-
-        UpdateViewModeButtonLabel();
-        OnJogViewToggled?.Invoke(_isJogViewActive);
-        SetOperationStatus(_isJogViewActive ? "Jog Mode active." : "Auto / Manual mode active.");
-    }
-
-    private void UpdateViewModeButtonLabel()
-    {
-        if (viewModeButtonLabel != null)
-        {
-            viewModeButtonLabel.text = _isJogViewActive ? autoManualViewText : jogViewText;
-        }
     }
 
     public void ToggleAutoManualMode()
@@ -351,6 +280,8 @@ public class PlcMainController : MonoBehaviour
     public void SetManualMode(bool isManual)
     {
         _isManualMode = isManual;
+        ClearWarning();
+        RefreshModePanels(_isManualMode);
         UpdateAutoManualButtonLabel();
         OnAutoManualModeChanged?.Invoke(_isManualMode);
 
@@ -359,8 +290,19 @@ public class PlcMainController : MonoBehaviour
             plcManager.WriteMBit(Addresses.M_Manual, _isManualMode);
             plcManager.WriteMBit(Addresses.M_Auto, !_isManualMode);
         }
+    }
 
-        SetOperationStatus(_isManualMode ? "Mode: Manual (M4)" : "Mode: Auto (M3)");
+    private void RefreshModePanels(bool isManual)
+    {
+        if (autoPanel != null)
+        {
+            autoPanel.SetActive(!isManual);
+        }
+
+        if (manualPanel != null)
+        {
+            manualPanel.SetActive(isManual);
+        }
     }
 
     private void UpdateAutoManualButtonLabel()
@@ -368,6 +310,28 @@ public class PlcMainController : MonoBehaviour
         if (autoManualToggleLabel != null)
         {
             autoManualToggleLabel.text = _isManualMode ? "Manual" : "Auto";
+        }
+    }
+
+    // --- Warning UI ---
+
+    public void ShowWarning(string message)
+    {
+        if (warningText != null)
+        {
+            warningText.text = message;
+            warningText.gameObject.SetActive(true);
+        }
+
+        Debug.LogWarning($"[PlcMainController] {message}");
+    }
+
+    public void ClearWarning()
+    {
+        if (warningText != null)
+        {
+            warningText.text = string.Empty;
+            warningText.gameObject.SetActive(false);
         }
     }
 
@@ -381,193 +345,413 @@ public class PlcMainController : MonoBehaviour
     public void SelectSlotNumber(int plcSlotNumber)
     {
         _selectedSlotNumber = Mathf.Clamp(plcSlotNumber, 1, 9);
-        if (slotNumberInput != null)
-        {
-            slotNumberInput.SetTextWithoutNotify(_selectedSlotNumber.ToString());
-        }
-        UpdateSelectedSlotUi();
+        RefreshManualSlotLabel(_selectedSlotNumber);
         OnSelectedSlotChanged?.Invoke(_selectedSlotNumber);
     }
 
-    public void ConfirmSlotFromInput()
+    private void RefreshManualSlotLabel(int slotNumber)
     {
-        if (slotNumberInput == null) return;
-
-        if (int.TryParse(slotNumberInput.text.Trim(), out int parsedSlot))
+        if (manualSelectedSlotText != null)
         {
-            int clampedSlot = Mathf.Clamp(parsedSlot, 1, 9);
-            SelectSlotNumber(clampedSlot);
-
-            if (plcManager != null && plcManager.IsConnected)
-            {
-                plcManager.WriteDeviceRegister(Addresses.D_SelectedSlot, _selectedSlotNumber);
-            }
-
-            SetOperationStatus($"Slot {_selectedSlotNumber} confirmed.");
-            Debug.Log($"[PlcMainController] Confirmed Slot {_selectedSlotNumber}.");
-        }
-        else
-        {
-            SetOperationStatus("Enter a valid slot number (1..9).");
-            Debug.LogWarning("[PlcMainController] Invalid slot number input.");
+            manualSelectedSlotText.text = string.Format(manualSlotFormat, slotNumber);
         }
     }
 
-    private void UpdateSelectedSlotUi()
+    // --- Paced Import / Export Queue ---
+
+    public void QueueAutoImport()
     {
-        if (selectedSlotLabel != null)
-        {
-            selectedSlotLabel.text = $"Selected Slot: {_selectedSlotNumber}";
-        }
+        EnqueueAutoFromInputs(isImport: true);
     }
 
-    private void SetOperationStatus(string message)
+    public void QueueAutoExport()
     {
-        if (operationStatusText != null)
-        {
-            operationStatusText.text = message;
-        }
+        EnqueueAutoFromInputs(isImport: false);
     }
 
-    // --- JOG Panel Controls ---
-
-    private void OnJogPulseModeToggleChanged(bool isPulseMode)
+    public void QueueManualSlotImport(int? overrideSlot = null)
     {
-        SetJogRunMode(isPulseMode ? JogRunMode.PulseCount : JogRunMode.ContinuousHold);
+        int slot = overrideSlot.HasValue ? Mathf.Clamp(overrideSlot.Value, 1, 9) : _selectedSlotNumber;
+        EnqueueImport(manualSlot: slot);
     }
 
-    public void SetJogRunMode(JogRunMode mode)
+    public void QueueManualSlotExport(int? overrideSlot = null)
     {
-        StopActiveJog();
-        _jogRunMode = mode;
-        SyncModeToggle();
-        UpdateJogPulseModeLabel();
-        Debug.Log($"[PlcMainController] JOG Run Mode = {_jogRunMode}");
+        int slot = overrideSlot.HasValue ? Mathf.Clamp(overrideSlot.Value, 1, 9) : _selectedSlotNumber;
+        EnqueueExport(manualSlot: slot);
     }
 
-    private void SyncModeToggle()
+    public void EnqueueAutoFromInputs(bool isImport)
     {
-        if (jogPulseModeToggle != null)
+        ClearWarning();
+
+        if (_isMasterStopped)
         {
-            jogPulseModeToggle.SetIsOnWithoutNotify(_jogRunMode == JogRunMode.PulseCount);
-        }
-    }
-
-    private void UpdateJogPulseModeLabel()
-    {
-        if (jogPulseModeLabel != null)
-        {
-            jogPulseModeLabel.text = _jogRunMode == JogRunMode.PulseCount
-                ? "Pulse (M11)"
-                : "Continuous (M10)";
-        }
-    }
-
-    public void ApplyPulseCount()
-    {
-        if (pulseCountInput == null) return;
-
-        if (int.TryParse(pulseCountInput.text.Trim(), out int parsed) && parsed > 0)
-        {
-            _configuredPulseCount = parsed;
-            if (plcManager != null && plcManager.IsConnected)
-            {
-                plcManager.WriteDeviceRegister(Addresses.D_JogPulseCount, _configuredPulseCount);
-            }
-            Debug.Log($"[PlcMainController] Pulse count = {_configuredPulseCount} ({Addresses.D_JogPulseCount}).");
-        }
-        else
-        {
-            Debug.LogWarning("[PlcMainController] Invalid pulse count. Enter a positive integer.");
-        }
-    }
-
-    public void ApplyAxisSpeed(JogAxis axis)
-    {
-        TMP_InputField input = axis switch
-        {
-            JogAxis.X => xSpeedInput,
-            JogAxis.Lift => ySpeedInput,
-            JogAxis.Z => zSpeedInput,
-            _ => null
-        };
-
-        string speedReg = axis switch
-        {
-            JogAxis.X => Addresses.D_JogSpeedX,
-            JogAxis.Lift => Addresses.D_JogSpeedY,
-            JogAxis.Z => Addresses.D_JogSpeedZ,
-            _ => Addresses.D_JogSpeedX
-        };
-
-        if (input == null) return;
-
-        if (int.TryParse(input.text.Trim(), out int speed) && speed >= 0)
-        {
-            if (plcManager != null && plcManager.IsConnected)
-            {
-                plcManager.WriteDeviceRegister(speedReg, speed);
-            }
-            Debug.Log($"[PlcMainController] Axis {axis} speed = {speed} ({speedReg}).");
-        }
-        else
-        {
-            Debug.LogWarning($"[PlcMainController] Invalid speed for axis {axis}.");
-        }
-    }
-
-    public void SetHomeAxis(JogAxis axis)
-    {
-        if (plcManager == null || !plcManager.IsConnected) return;
-
-        plcManager.WriteDeviceRegister(Addresses.D_JogActiveAxis, (int)axis);
-        plcManager.PulseMBit(Addresses.M_Home, pulseDuration);
-        Debug.Log($"[PlcMainController] Set Home for axis {axis}.");
-    }
-
-    public void OnJogButtonPressed(JogAxis axis, int direction)
-    {
-        if (plcManager == null || !plcManager.IsConnected)
-        {
-            Debug.LogWarning("[PlcMainController] PLC not connected.");
+            ShowWarning("Master Stop is active; press Start (M0) first.");
             return;
         }
 
-        int dirSign = direction >= 0 ? 1 : -1;
-
-        plcManager.WriteMBit(Addresses.M_Jog, true);
-        plcManager.WriteDeviceRegister(Addresses.D_JogActiveAxis, (int)axis);
-        plcManager.WriteDeviceRegister(Addresses.D_JogDirection, dirSign);
-
-        if (_jogRunMode == JogRunMode.ContinuousHold)
+        string productId = AutoProductId;
+        if (string.IsNullOrWhiteSpace(productId))
         {
-            _isHoldingJog = true;
-            plcManager.WriteMBit(Addresses.M_JogContinuous_PLSV, true);
-            Debug.Log($"[PlcMainController] Holding Continuous JOG on {axis} dir={dirSign} (M10=1).");
+            ShowWarning("Please enter a Product ID.");
+            return;
+        }
+
+        if (!TryGetAutoQuantity(out int quantity))
+        {
+            ShowWarning("Please enter a valid positive quantity.");
+            return;
+        }
+
+        if (!isImport && !HasEnoughStock(productId, quantity + CountQueuedExports(productId), out int available))
+        {
+            ShowWarning($"Not enough stock for '{productId}' (available: {available}).");
+            return;
+        }
+
+        QueueOperationType op = isImport ? QueueOperationType.Import : QueueOperationType.Export;
+        EnqueueTask(new QueueTask
+        {
+            taskId = _nextTaskId++,
+            operation = op,
+            sourceMode = QueueSourceMode.Auto,
+            productId = productId,
+            quantity = quantity,
+            manualSlotNumber = 0
+        });
+
+        EnsureQueueLoopRunning();
+    }
+
+    public void EnqueueImport(string productId = "", int manualSlot = 0, int quantity = 1)
+    {
+        bool useManual = manualSlot >= 1 && manualSlot <= 9;
+        EnqueueTask(new QueueTask
+        {
+            taskId = _nextTaskId++,
+            operation = QueueOperationType.Import,
+            sourceMode = useManual ? QueueSourceMode.ManualSlot : QueueSourceMode.Auto,
+            productId = productId ?? string.Empty,
+            quantity = Mathf.Max(1, quantity),
+            manualSlotNumber = useManual ? manualSlot : 0
+        });
+        EnsureQueueLoopRunning();
+    }
+
+    public void EnqueueExport(string productId = "", int manualSlot = 0, int quantity = 1)
+    {
+        bool useManual = manualSlot >= 1 && manualSlot <= 9;
+        EnqueueTask(new QueueTask
+        {
+            taskId = _nextTaskId++,
+            operation = QueueOperationType.Export,
+            sourceMode = useManual ? QueueSourceMode.ManualSlot : QueueSourceMode.Auto,
+            productId = productId ?? string.Empty,
+            quantity = Mathf.Max(1, quantity),
+            manualSlotNumber = useManual ? manualSlot : 0
+        });
+        EnsureQueueLoopRunning();
+    }
+
+    private void EnqueueTask(QueueTask task)
+    {
+        if (task.quantity <= 0) task.quantity = 1;
+        _pendingTasks.Enqueue(task);
+        NotifyQueueChanged();
+    }
+
+    private void EnsureQueueLoopRunning()
+    {
+        if (_queueRoutine == null && isActiveAndEnabled)
+        {
+            _queueRoutine = StartCoroutine(ProcessQueueLoop());
+        }
+    }
+
+    public void TogglePauseQueue()
+    {
+        if (_isQueuePaused) ResumeQueue();
+        else PauseQueue();
+    }
+
+    public void PauseQueue()
+    {
+        _isQueuePaused = true;
+    }
+
+    public void ResumeQueue()
+    {
+        _isQueuePaused = false;
+    }
+
+    public void StepNextQueueTaskNow()
+    {
+        _skipDelayForNextTask = true;
+        if (_isQueuePaused)
+        {
+            ResumeQueue();
+        }
+    }
+
+    public void CancelCurrentAndClearQueue()
+    {
+        _pendingTasks.Clear();
+        _activeTask = null;
+        NotifyQueueChanged();
+    }
+
+    public void SetCommandDelaySeconds(float seconds)
+    {
+        commandDelaySeconds = Mathf.Max(0f, seconds);
+    }
+
+    private IEnumerator ProcessQueueLoop()
+    {
+        WaitForSeconds pollWait = new WaitForSeconds(Mathf.Max(0.02f, completionPollInterval));
+
+        while (enabled)
+        {
+            if (_isQueuePaused || _pendingTasks.Count == 0 || _isMasterStopped || plcManager == null || !plcManager.IsConnected)
+            {
+                yield return pollWait;
+                continue;
+            }
+
+            if (!_skipDelayForNextTask && commandDelaySeconds > 0f)
+            {
+                float timer = 0f;
+                while (timer < commandDelaySeconds)
+                {
+                    if (_isQueuePaused || _pendingTasks.Count == 0 || _isMasterStopped) break;
+                    timer += Time.deltaTime;
+                    yield return null;
+                }
+            }
+            _skipDelayForNextTask = false;
+
+            if (_isQueuePaused || _pendingTasks.Count == 0 || _isMasterStopped)
+            {
+                continue;
+            }
+
+            QueueTask current = _pendingTasks.Dequeue();
+            _activeTask = current;
+            NotifyQueueChanged();
+            OnTaskStarted?.Invoke(current);
+
+            int runs = Mathf.Max(1, current.quantity);
+            bool anyFailed = false;
+
+            for (int step = 0; step < runs; step++)
+            {
+                if (_isMasterStopped || plcManager == null || !plcManager.IsConnected)
+                {
+                    anyFailed = true;
+                    break;
+                }
+
+                if (step > 0 && commandDelaySeconds > 0f)
+                {
+                    float innerTimer = 0f;
+                    while (innerTimer < commandDelaySeconds)
+                    {
+                        if (_isMasterStopped) break;
+                        innerTimer += Time.deltaTime;
+                        yield return null;
+                    }
+                }
+
+                bool triggered = DispatchSingleCycle(current);
+                if (!triggered)
+                {
+                    anyFailed = true;
+                    break;
+                }
+
+                if (waitForPlcCompletion)
+                {
+                    yield return StartCoroutine(WaitForQueueTaskCompletion(pollWait));
+                }
+            }
+
+            QueueTask finished = current;
+            _activeTask = null;
+            NotifyQueueChanged();
+
+            if (anyFailed)
+            {
+                OnTaskFailed?.Invoke(finished, $"Task #{finished.taskId} ({finished.operation}) did not complete cleanly.");
+            }
+            else
+            {
+                OnTaskCompleted?.Invoke(finished);
+            }
+        }
+
+        _queueRoutine = null;
+    }
+
+    private bool DispatchSingleCycle(QueueTask task)
+    {
+        if (plcManager == null || !plcManager.IsConnected)
+        {
+            return false;
+        }
+
+        if (_isMasterStopped)
+        {
+            ShowWarning("Master Stop is active; press Start (M0) first.");
+            return false;
+        }
+
+        bool isImport = task.operation == QueueOperationType.Import;
+
+        if (task.sourceMode == QueueSourceMode.ManualSlot)
+        {
+            int clampedSlot = Mathf.Clamp(task.manualSlotNumber, 1, 9);
+            SetManualMode(true);
+            SelectSlotNumber(clampedSlot);
+            plcManager.WriteDeviceRegister(Addresses.D_SelectedSlot, clampedSlot);
+            string bit = isImport ? Addresses.M_Import : Addresses.M_Export;
+            plcManager.PulseMBit(bit, pulseDuration);
+            return true;
+        }
+
+        if (!isImport && !string.IsNullOrWhiteSpace(task.productId) && !HasEnoughStock(task.productId, 1, out int available))
+        {
+            ShowWarning($"Out of stock for '{task.productId}' (available: {available}). Queue item skipped.");
+            return false;
+        }
+
+        return StartAutoSequence(isImport);
+    }
+
+    private IEnumerator WaitForQueueTaskCompletion(WaitForSeconds pollWait)
+    {
+        float armTimeout = 1.5f;
+        float elapsed = 0f;
+        bool sawBusy = false;
+
+        while (elapsed < armTimeout && _activeTask.HasValue)
+        {
+            if (plcManager.TryGetMonitoredMState(Addresses.M_Busy, out bool busy) && busy)
+            {
+                sawBusy = true;
+                break;
+            }
+            elapsed += completionPollInterval;
+            yield return pollWait;
+        }
+
+        if (!sawBusy)
+        {
+            yield break;
+        }
+
+        float totalElapsed = 0f;
+        while (totalElapsed < maxWaitSecondsPerTask && _activeTask.HasValue)
+        {
+            bool busy = plcManager.TryGetMonitoredMState(Addresses.M_Busy, out bool isBusy) && isBusy;
+            bool done = plcManager.TryGetMonitoredMState(Addresses.M_MotionDone, out bool isDone) && isDone;
+
+            if (!busy && done)
+            {
+                break;
+            }
+
+            totalElapsed += completionPollInterval;
+            yield return pollWait;
+        }
+    }
+
+    private int CountQueuedExports(string itemId)
+    {
+        int count = 0;
+        foreach (QueueTask t in _pendingTasks)
+        {
+            if (t.operation == QueueOperationType.Export &&
+                string.Equals(t.productId.Trim(), itemId.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                count += Mathf.Max(1, t.quantity);
+            }
+        }
+        return count;
+    }
+
+    private bool HasEnoughStock(string itemId, int requestedQty, out int availableCount)
+    {
+        availableCount = 0;
+        if (activeLayout == null) return true;
+
+        WarehouseLayoutData data = activeLayout.GetWarehouseData();
+        if (data == null || data.customShelves == null) return false;
+
+        foreach (CustomShelfData shelf in data.customShelves)
+        {
+            if (shelf == null || shelf.slots == null) continue;
+
+            foreach (StockSlot slot in shelf.slots)
+            {
+                if (slot == null || slot.products == null) continue;
+
+                availableCount += slot.products.Count(item =>
+                    item != null &&
+                    !string.IsNullOrWhiteSpace(item.itemId) &&
+                    string.Equals(item.itemId.Trim(), itemId, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        return availableCount >= requestedQty;
+    }
+
+    private string FormatQueueCommandLine(QueueTask task, string statusLabel)
+    {
+        string verb = task.operation == QueueOperationType.Import ? "Import" : "Export";
+        int qty = Mathf.Max(1, task.quantity);
+
+        string targetDesc;
+        if (task.sourceMode == QueueSourceMode.ManualSlot)
+        {
+            targetDesc = $"{qty} slot {task.manualSlotNumber}";
         }
         else
         {
-            plcManager.WriteDeviceRegister(Addresses.D_JogPulseCount, dirSign * _configuredPulseCount);
-            plcManager.PulseMBit(Addresses.M_JogPulse_DRVI, pulseDuration);
-            Debug.Log($"[PlcMainController] Pulse JOG on {axis} pulses={dirSign * _configuredPulseCount} (M11 pulsed).");
+            string rawItem = string.IsNullOrWhiteSpace(task.productId) ? "item" : task.productId.Trim();
+            string pluralized = (qty > 1 && !rawItem.EndsWith("s", StringComparison.OrdinalIgnoreCase))
+                ? $"{rawItem}s"
+                : rawItem;
+            targetDesc = $"{qty} {pluralized}";
         }
+
+        return $"{verb} {targetDesc} – {statusLabel}";
     }
 
-    public void OnJogButtonReleased(JogAxis axis)
+    private void NotifyQueueChanged()
     {
-        if (_jogRunMode == JogRunMode.ContinuousHold && _isHoldingJog)
+        _snapshotList.Clear();
+        _snapshotList.AddRange(_pendingTasks);
+        OnQueueChanged?.Invoke(_snapshotList, _activeTask);
+        RefreshQueueUi();
+    }
+
+    private void RefreshQueueUi()
+    {
+        if (queueListText == null) return;
+
+        _queueListBuilder.Clear();
+
+        if (_activeTask.HasValue)
         {
-            StopActiveJog();
+            _queueListBuilder.AppendLine(FormatQueueCommandLine(_activeTask.Value, processingStatusLabel));
         }
-    }
 
-    public void StopActiveJog()
-    {
-        _isHoldingJog = false;
-        if (plcManager == null || !plcManager.IsConnected) return;
+        foreach (QueueTask pending in _pendingTasks)
+        {
+            _queueListBuilder.AppendLine(FormatQueueCommandLine(pending, waitingStatusLabel));
+        }
 
-        plcManager.WriteMBit(Addresses.M_JogContinuous_PLSV, false);
-        plcManager.WriteMBit(Addresses.M_JogPulse_DRVI, false);
+        queueListText.text = _queueListBuilder.ToString().TrimEnd();
     }
 
     // --- Connection & Polling ---
@@ -584,7 +768,8 @@ public class PlcMainController : MonoBehaviour
     private void HandleDisconnected()
     {
         Debug.Log("[PlcMainController] Disconnected from PLC.");
-        _isHoldingJog = false;
+        jogController?.StopActiveJog();
+        PauseQueue();
         StopPolling();
     }
 
@@ -656,6 +841,7 @@ public class PlcMainController : MonoBehaviour
         if (snap.isManualM4 != _isManualMode)
         {
             _isManualMode = snap.isManualM4;
+            RefreshModePanels(_isManualMode);
             UpdateAutoManualButtonLabel();
         }
 
@@ -686,6 +872,12 @@ public class PlcMainController : MonoBehaviour
             return false;
         }
 
+        if (_isMasterStopped)
+        {
+            ShowWarning("Master Stop is active; press Start (M0) first.");
+            return false;
+        }
+
         if (plcManager.TryGetMonitoredMState(Addresses.M_Run, out bool isRun) && !isRun)
         {
             Debug.LogWarning("[PlcMainController] M2 (Run) is OFF.");
@@ -694,7 +886,7 @@ public class PlcMainController : MonoBehaviour
 
         if (importMode && plcManager.TryGetMonitoredMState(Addresses.M_WarehouseFull, out bool isFull) && isFull)
         {
-            Debug.LogWarning("[PlcMainController] Cannot start Auto Import: M19 (Warehouse Full) is ON.");
+            ShowWarning("Warehouse is full (M19 ON); cannot start Auto Import.");
             return false;
         }
 
@@ -702,17 +894,8 @@ public class PlcMainController : MonoBehaviour
 
         string triggerBit = importMode ? Addresses.M_Import : Addresses.M_Export;
         plcManager.PulseMBit(triggerBit, pulseDuration);
-        SetOperationStatus($"Auto {(importMode ? "Import" : "Export")} started.");
         Debug.Log($"[PlcMainController] Auto {(importMode ? "Import" : "Export")} triggered via {triggerBit}.");
         return true;
-    }
-
-    public void StopAutoSequence()
-    {
-        if (plcManager == null || !plcManager.IsConnected) return;
-        plcManager.PulseMBit(Addresses.M_StopAuto, pulseDuration);
-        SetOperationStatus("Auto sequence stop (M29) pulsed.");
-        Debug.Log("[PlcMainController] Pulsed M29 to stop Auto sequence.");
     }
 
     public Dictionary<string, bool> ReadSensorsAndLimits()

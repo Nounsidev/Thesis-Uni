@@ -2,9 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using SmartWarehouse.Logging;
-using TMPro;
 using UnityEngine;
-using UnityEngine.UI;
 using Addresses = PlcManager.PlcAddresses;
 
 public class ProductExportManager : MonoBehaviour
@@ -21,11 +19,6 @@ public class ProductExportManager : MonoBehaviour
     [Header("References")]
     [SerializeField] private ActiveLayout activeLayout;
     [SerializeField] private PlcManager plcManager;
-
-    [Header("UI Controls")]
-    [SerializeField] private TMP_InputField productIdInput;
-    [SerializeField] private Button exportButton;
-    [SerializeField] private TextMeshProUGUI statusText;
 
     [Header("Export Settings")]
     [SerializeField] private int slotIndexToPlcSlotOffset = 1;
@@ -47,28 +40,6 @@ public class ProductExportManager : MonoBehaviour
         }
     }
 
-    private void OnEnable()
-    {
-        if (exportButton != null)
-        {
-            exportButton.onClick.AddListener(ExportFromUi);
-        }
-    }
-
-    private void OnDisable()
-    {
-        if (exportButton != null)
-        {
-            exportButton.onClick.RemoveListener(ExportFromUi);
-        }
-    }
-
-    public void ExportFromUi()
-    {
-        string itemId = productIdInput != null ? productIdInput.text : string.Empty;
-        ExportProduct(itemId);
-    }
-
     /// <summary>
     /// Selects the matching StorageItem with the earliest expiration date first,
     /// dispatches D17 + M20 via PlcManager, and updates ActiveLayout.
@@ -77,26 +48,26 @@ public class ProductExportManager : MonoBehaviour
     {
         if (string.IsNullOrWhiteSpace(itemId))
         {
-            SetStatus("Enter a product ID / name first.", isError: true);
+            Debug.LogWarning("[ProductExportManager] Enter a product ID / name first.");
             return false;
         }
 
         if (activeLayout == null || activeLayout.GetWarehouseData() == null)
         {
-            SetStatus("ActiveLayout or warehouse data missing.", isError: true);
+            Debug.LogWarning("[ProductExportManager] ActiveLayout or warehouse data missing.");
             return false;
         }
 
         if (!TrySelectCandidate(itemId.Trim(), out ExportCandidate chosen))
         {
-            SetStatus($"No '{itemId.Trim()}' found in stock.", isError: true);
+            Debug.LogWarning($"[ProductExportManager] No '{itemId.Trim()}' found in stock.");
             return false;
         }
 
         int plcSlotNumber = chosen.slot.slotIndex + slotIndexToPlcSlotOffset;
         if (!DispatchExportToPlc(plcSlotNumber, out string failReason))
         {
-            SetStatus(failReason, isError: true);
+            Debug.LogWarning($"[ProductExportManager] {failReason}");
             return false;
         }
 
@@ -111,7 +82,6 @@ public class ProductExportManager : MonoBehaviour
             $"Exported '{chosen.item.itemId}' (exp={chosen.expiredDate:yyyy-MM-dd}) from Shelf {chosen.shelf.shelfId}, Slot {plcSlotNumber}.");
 
         OnProductExportStarted?.Invoke(chosen, plcSlotNumber);
-        SetStatus($"Exporting '{chosen.item.itemId}' (earliest expiry) -> Shelf {chosen.shelf.shelfId}, Slot {plcSlotNumber}.", isError: false);
         Debug.Log($"[ProductExportManager] Exported '{chosen.item.itemId}' (exp={chosen.expiredDate:yyyy-MM-dd}) from Shelf {chosen.shelf.shelfId}, StockSlot {chosen.slot.slotIndex} (PLC Slot {plcSlotNumber}).");
         return true;
     }
@@ -212,18 +182,5 @@ public class ProductExportManager : MonoBehaviour
             return parsed;
         }
         return fallback;
-    }
-
-    private void SetStatus(string message, bool isError)
-    {
-        if (statusText != null)
-        {
-            statusText.text = message;
-        }
-
-        if (isError)
-            Debug.LogWarning($"[ProductExportManager] {message}");
-        else
-            Debug.Log($"[ProductExportManager] {message}");
     }
 }

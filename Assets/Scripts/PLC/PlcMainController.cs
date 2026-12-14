@@ -58,6 +58,7 @@ public class PlcMainController : MonoBehaviour
     [Header("References")]
     [SerializeField] private PlcManager plcManager;
     [SerializeField] private PlcJogController jogController;
+    [SerializeField] private ProductExportManager productExportManager;
     [SerializeField] private ActiveLayout activeLayout;
 
     [Header("Top Control Bar Buttons")]
@@ -74,12 +75,17 @@ public class PlcMainController : MonoBehaviour
     [Header("Auto Mode UI")]
     [SerializeField] private TMP_InputField autoProductIdInput;
     [SerializeField] private TMP_InputField autoQuantityInput;
+    [Tooltip("When true, Confirm Button enqueues Auto Import; when false, enqueues Auto Export.")]
+    [SerializeField] private bool autoConfirmIsImport = true;
 
     [Header("Manual Mode UI")]
     [SerializeField] private TextMeshProUGUI manualSelectedSlotText;
     [SerializeField] private string manualSlotFormat = "Selected Slot: {0}";
+    [Tooltip("When true, Confirm Button in Manual mode enqueues Import on the selected slot; when false, enqueues Export.")]
+    [SerializeField] private bool manualConfirmIsImport = true;
 
-    [Header("Warning UI")]
+    [Header("Common Confirm & Warning UI")]
+    [SerializeField] private Button confirmButton;
     [SerializeField] private TextMeshProUGUI warningText;
 
     [Header("Slot Selection")]
@@ -160,6 +166,11 @@ public class PlcMainController : MonoBehaviour
             jogController = FindAnyObjectByType<PlcJogController>();
         }
 
+        if (productExportManager == null)
+        {
+            productExportManager = FindAnyObjectByType<ProductExportManager>();
+        }
+
         if (activeLayout == null)
         {
             activeLayout = FindAnyObjectByType<ActiveLayout>();
@@ -222,6 +233,7 @@ public class PlcMainController : MonoBehaviour
         if (stopButton != null) stopButton.onClick.AddListener(TriggerStop);
         if (homeButton != null) homeButton.onClick.AddListener(TriggerHome);
         if (autoManualToggleButton != null) autoManualToggleButton.onClick.AddListener(ToggleAutoManualMode);
+        if (confirmButton != null) confirmButton.onClick.AddListener(ConfirmCurrentMode);
         if (clearQueueButton != null) clearQueueButton.onClick.AddListener(CancelCurrentAndClearQueue);
     }
 
@@ -231,7 +243,91 @@ public class PlcMainController : MonoBehaviour
         if (stopButton != null) stopButton.onClick.RemoveListener(TriggerStop);
         if (homeButton != null) homeButton.onClick.RemoveListener(TriggerHome);
         if (autoManualToggleButton != null) autoManualToggleButton.onClick.RemoveListener(ToggleAutoManualMode);
+        if (confirmButton != null) confirmButton.onClick.RemoveListener(ConfirmCurrentMode);
         if (clearQueueButton != null) clearQueueButton.onClick.RemoveListener(CancelCurrentAndClearQueue);
+    }
+
+    // --- Common Confirm Button (Auto & Manual) ---
+
+    public void ConfirmCurrentMode()
+    {
+        ClearWarning();
+
+        if (_isManualMode)
+        {
+            int clampedSlot = Mathf.Clamp(_selectedSlotNumber, 1, 9);
+
+            if (plcManager != null && plcManager.IsConnected)
+            {
+                plcManager.WriteDeviceRegister(Addresses.D_SelectedSlot, clampedSlot);
+            }
+
+            EnqueueImportOrExport(manualConfirmIsImport, string.Empty, clampedSlot);
+            ClearManualDisplay();
+            return;
+        }
+
+        if (_isMasterStopped)
+        {
+            ShowWarning("Master Stop is active; press Start (M0) first.");
+            return;
+        }
+
+        string productId = AutoProductId;
+        if (string.IsNullOrWhiteSpace(productId))
+        {
+            ShowWarning("Please enter a Product ID.");
+            return;
+        }
+
+        if (!TryGetAutoQuantity(out int quantity))
+        {
+            ShowWarning("Please enter a valid positive quantity.");
+            return;
+        }
+
+        if (!autoConfirmIsImport && !HasEnoughStock(productId, quantity + CountQueuedExports(productId), out int available))
+        {
+            ShowWarning($"Not enough stock for '{productId}' (available: {available}).");
+            return;
+        }
+
+        QueueOperationType op = autoConfirmIsImport ? QueueOperationType.Import : QueueOperationType.Export;
+        EnqueueTask(new QueueTask
+        {
+            taskId = _nextTaskId++,
+            operation = op,
+            sourceMode = QueueSourceMode.Auto,
+            productId = productId,
+            quantity = quantity,
+            manualSlotNumber = 0
+        });
+
+        ClearAutoInputs();
+        EnsureQueueLoopRunning();
+    }
+
+    public void ClearAutoInputs()
+    {
+        if (autoProductIdInput != null)
+        {
+            autoProductIdInput.SetTextWithoutNotify(string.Empty);
+            autoProductIdInput.text = string.Empty;
+        }
+
+        if (autoQuantityInput != null)
+        {
+            autoQuantityInput.SetTextWithoutNotify(string.Empty);
+            autoQuantityInput.text = string.Empty;
+        }
+    }
+
+    public void ClearManualDisplay()
+    {
+        if (manualSelectedSlotText != null)
+        {
+            manualSelectedSlotText.text = string.Empty;
+        }
     }
 
     // --- Top Bar System & Mode Switching ---
@@ -421,31 +517,29 @@ public class PlcMainController : MonoBehaviour
             manualSlotNumber = 0
         });
 
+        ClearAutoInputs();
         EnsureQueueLoopRunning();
     }
 
     public void EnqueueImport(string productId = "", int manualSlot = 0, int quantity = 1)
     {
         bool useManual = manualSlot >= 1 && manualSlot <= 9;
-        EnqueueTask(new QueueTask
-        {
-            taskId = _nextTaskId++,
-            operation = QueueOperationType.Import,
-            sourceMode = useManual ? QueueSourceMode.ManualSlot : QueueSourceMode.Auto,
-            productId = productId ?? string.Empty,
-            quantity = Mathf.Max(1, quantity),
-            manualSlotNumber = useManual ? manualSlot : 0
-        });
-        EnsureQueueLoopRunning();
+        EnqueueImportOrExport(true, productId, useManual ? manualSlot : 0, quantity);
     }
 
     public void EnqueueExport(string productId = "", int manualSlot = 0, int quantity = 1)
     {
         bool useManual = manualSlot >= 1 && manualSlot <= 9;
+        EnqueueImportOrExport(false, productId, useManual ? manualSlot : 0, quantity);
+    }
+
+    private void EnqueueImportOrExport(bool isImport, string productId, int manualSlot, int quantity = 1)
+    {
+        bool useManual = manualSlot >= 1 && manualSlot <= 9;
         EnqueueTask(new QueueTask
         {
             taskId = _nextTaskId++,
-            operation = QueueOperationType.Export,
+            operation = isImport ? QueueOperationType.Import : QueueOperationType.Export,
             sourceMode = useManual ? QueueSourceMode.ManualSlot : QueueSourceMode.Auto,
             productId = productId ?? string.Empty,
             quantity = Mathf.Max(1, quantity),
@@ -618,10 +712,24 @@ public class PlcMainController : MonoBehaviour
             return true;
         }
 
-        if (!isImport && !string.IsNullOrWhiteSpace(task.productId) && !HasEnoughStock(task.productId, 1, out int available))
+        if (!isImport)
         {
-            ShowWarning($"Out of stock for '{task.productId}' (available: {available}). Queue item skipped.");
-            return false;
+            if (productExportManager != null)
+            {
+                SetManualMode(false);
+                bool exported = productExportManager.ExportProduct(task.productId);
+                if (!exported)
+                {
+                    ShowWarning($"Export failed for '{task.productId}'.");
+                }
+                return exported;
+            }
+
+            if (!string.IsNullOrWhiteSpace(task.productId) && !HasEnoughStock(task.productId, 1, out int available))
+            {
+                ShowWarning($"Out of stock for '{task.productId}' (available: {available}). Queue item skipped.");
+                return false;
+            }
         }
 
         return StartAutoSequence(isImport);

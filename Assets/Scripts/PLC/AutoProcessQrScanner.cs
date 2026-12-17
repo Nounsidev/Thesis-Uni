@@ -28,12 +28,14 @@ public class AutoProcessQrScanner : MonoBehaviour
     [SerializeField] private TextMeshProUGUI resultText;
     [SerializeField] private TextMeshProUGUI statusText;
 
-    [Header("Auto Pause Until Next Product")]
-    [Tooltip("When true, pauses image processing after decoding a QR code until the next product arrives.")]
+    [Header("Sensor & Run Gate")]
+    [Tooltip("When true, pauses after decoding a QR code until the next product arrives at the sensor.")]
     [SerializeField] private bool pauseAfterDetectInAutoMode = true;
+    [Tooltip("When true, only the conveyor arrival sensor rising edge (while running in Auto mode) arms scanning.")]
+    [SerializeField] private bool triggerOnlyOnArrivalSensor = true;
     [Tooltip("Resume scanning on conveyor sensor rising edge when a new product arrives.")]
     [SerializeField] private bool rearmOnConveyorSensorRisingEdge = true;
-    [SerializeField] private string conveyorArrivalSensorAddress = PlcManager.PlcAddresses.X_Conveyor_000;
+    [SerializeField] private string conveyorArrivalSensorAddress = PlcManager.PlcAddresses.X_Sensor1_Conveyor;
 
     [Header("QR Crop & Pre-Inference")]
     [SerializeField, Range(1.0f, 1.6f)] private float qrBorderPadding = 1.15f;
@@ -63,7 +65,7 @@ public class AutoProcessQrScanner : MonoBehaviour
 
     private bool isCamAvailable;
     private bool isAspectSet;
-    private bool isProcessingPaused;
+    private bool isProcessingPaused = true;
     private bool lastArrivalSensorState;
 
     private WebCamTexture cameraTexture;
@@ -126,7 +128,9 @@ public class AutoProcessQrScanner : MonoBehaviour
     {
         ResetFallbackCropRect();
         InitializeSentisModels();
-        SetProcessingPaused(false, "Ready");
+        SetProcessingPaused(true, triggerOnlyOnArrivalSensor
+            ? "Waiting for product at arrival sensor."
+            : "Ready");
         SetUpCamera();
     }
 
@@ -146,6 +150,18 @@ public class AutoProcessQrScanner : MonoBehaviour
     private void Update()
     {
         if (!isCamAvailable || cameraTexture == null || !cameraTexture.isPlaying) return;
+
+        if (!IsSystemRunning() || !IsInAutoMode())
+        {
+            if (!isProcessingPaused)
+            {
+                SetProcessingPaused(true, !IsSystemRunning()
+                    ? "Scanner paused (system stopped)."
+                    : "Scanner paused (Manual mode).");
+            }
+            return;
+        }
+
         if (isProcessingPaused) return;
 
         if (!isAspectSet && cameraTexture.width > 16)
@@ -163,29 +179,79 @@ public class AutoProcessQrScanner : MonoBehaviour
     }
 
     /// <summary>
+    /// Controlled by PlcMainController to pause or arm scanning when run/mode changes.
+    /// </summary>
+    public void SetControllerGate(bool canScan, string reason)
+    {
+        if (!canScan)
+        {
+            SetProcessingPaused(true, reason);
+            return;
+        }
+
+        if (triggerOnlyOnArrivalSensor)
+        {
+            SetProcessingPaused(true, string.IsNullOrWhiteSpace(reason)
+                ? "Waiting for product at arrival sensor."
+                : reason);
+        }
+        else
+        {
+            lastScannedCode = string.Empty;
+            SetProcessingPaused(false, string.IsNullOrWhiteSpace(reason) ? "Ready to scan." : reason);
+        }
+    }
+
+    /// <summary>
     /// Call when a new product arrives at the scan station so image processing resumes.
     /// </summary>
     public void NotifyNextProductArrived()
     {
+        if (!IsSystemRunning())
+        {
+            SetProcessingPaused(true, "Product arrived while system stopped.");
+            return;
+        }
+
+        if (!IsInAutoMode())
+        {
+            SetProcessingPaused(true, "Product arrived while in Manual mode.");
+            return;
+        }
+
         lastScannedCode = string.Empty;
-        SetProcessingPaused(false, "Next product arrived - scanning.");
+        scanTimer = scanInterval;
+        SetProcessingPaused(false, "Product arrived - scanning.");
     }
 
     private void HandleSensorChanged(string label, string address, bool isActive)
     {
-        if (!rearmOnConveyorSensorRisingEdge) return;
         if (string.IsNullOrWhiteSpace(conveyorArrivalSensorAddress)) return;
+        if (!string.Equals(address, conveyorArrivalSensorAddress, StringComparison.OrdinalIgnoreCase)) return;
 
-        if (string.Equals(address, conveyorArrivalSensorAddress, StringComparison.OrdinalIgnoreCase))
+        bool risingEdge = isActive && !lastArrivalSensorState;
+        lastArrivalSensorState = isActive;
+
+        if (risingEdge && (rearmOnConveyorSensorRisingEdge || triggerOnlyOnArrivalSensor))
         {
-            bool risingEdge = isActive && !lastArrivalSensorState;
-            lastArrivalSensorState = isActive;
-
-            if (risingEdge && isProcessingPaused)
-            {
-                NotifyNextProductArrived();
-            }
+            NotifyNextProductArrived();
         }
+    }
+
+    private bool IsSystemRunning()
+    {
+        if (plcMainController != null)
+        {
+            return plcMainController.IsSystemRunning;
+        }
+
+        if (plcManager != null && plcManager.IsConnected &&
+            plcManager.TryGetMonitoredMState(PlcManager.PlcAddresses.M_Run, out bool isRun))
+        {
+            return isRun;
+        }
+
+        return true;
     }
 
     private bool IsInAutoMode()
@@ -249,7 +315,9 @@ public class AutoProcessQrScanner : MonoBehaviour
         isCamAvailable = true;
         isAspectSet = false;
         hasDetectedQrBox = false;
-        SetProcessingPaused(false, "Camera active.");
+        SetProcessingPaused(true, triggerOnlyOnArrivalSensor
+            ? "Camera active - waiting for arrival sensor."
+            : "Camera active.");
 
         LogManager.Instance?.LogEvent(LogCategory.QRScanner_Event, "Camera initialized successfully.");
         BarcodeReaderInit();
@@ -441,7 +509,7 @@ public class AutoProcessQrScanner : MonoBehaviour
         if (!isCamAvailable || cameraTexture == null || !cameraTexture.isPlaying || cameraTexture.width <= 16)
             return;
 
-        if (!forceScan && isProcessingPaused)
+        if (!forceScan && (!IsSystemRunning() || !IsInAutoMode() || isProcessingPaused))
             return;
 
         try
@@ -614,7 +682,7 @@ public class AutoProcessQrScanner : MonoBehaviour
 
         if (pauseAfterDetectInAutoMode && IsInAutoMode())
         {
-            SetProcessingPaused(true, $"Detected '{code}' - waiting for PLC arrival sensor.");
+            SetProcessingPaused(true, $"Detected '{code}' - waiting for next arrival sensor.");
         }
     }
 

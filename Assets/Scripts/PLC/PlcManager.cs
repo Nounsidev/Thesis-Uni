@@ -17,18 +17,36 @@ public class PlcManager : MonoBehaviour
         public bool currentState;
     }
 
+    [Serializable]
+    public struct RegisterWatch
+    {
+        public string label;
+        public string address;
+        public string readCommand;
+        public int currentValue;
+    }
+
     public static class PlcAddresses
     {
-        // Sensors (X)
-        public const string X_Conveyor_000 = "X000";
-        public const string X_Conveyor_001 = "X001";
-        public const string X_Limit_002_HomeX = "X002";
-        public const string X_Limit_003 = "X003";
-        public const string X_Limit_004_HomeZ = "X004";
-        public const string X_Limit_005 = "X005";
-        public const string X_Limit_006 = "X006";
-        public const string X_Limit_007 = "X007";
-        public const string X_Sensor_010 = "X010";
+        // Sensors & Limit Switches (X)
+        public const string X_Sensor1_Conveyor = "X000";
+        public const string X_Sensor2_Conveyor = "X001";
+        public const string X_Limit_002_Right = "X002";
+        public const string X_Limit_003_Left = "X003";
+        public const string X_Limit_004_Down = "X004";
+        public const string X_Limit_005_Up = "X005";
+        public const string X_Limit_006_LiftIn = "X006";
+        public const string X_Limit_007_LiftOut = "X007";
+        public const string X_Sensor3 = "X010";
+
+        // Outputs (Y)
+        public const string Y_PulseX = "Y000";
+        public const string Y_PulseZ = "Y001";
+        public const string Y_PulseLift = "Y002";
+        public const string Y_DirX = "Y004";
+        public const string Y_DirZ = "Y005";
+        public const string Y_DirLift = "Y006";
+        public const string Y_ConveyorRelay = "Y010";
 
         // Mode, Run & Sequence M Bits
         public const string M_Start = "M0";
@@ -36,50 +54,69 @@ public class PlcManager : MonoBehaviour
         public const string M_Run = "M2";
         public const string M_Auto = "M3";
         public const string M_Manual = "M4";
+        public const string M_AutoManual = "M5";
         public const string M_Home = "M6";
+        public const string M_HomeX = "M7";
+        public const string M_HomeZ = "M8";
         public const string M_Jog = "M9";
         public const string M_JogContinuous_PLSV = "M10";
         public const string M_JogPulse_DRVI = "M11";
+
+        // JOG Direction Bits (M12..M17)
+        public const string M_JogXRight = "M12";
+        public const string M_JogXLeft = "M13";
+        public const string M_JogZDown = "M14";
+        public const string M_JogZUp = "M15";
+        public const string M_JogLiftIn = "M16";
+        public const string M_JogLiftOut = "M17";
+        public const string M_JogModeLock = "M18";
+
+        // Sequence & Status M Bits
         public const string M_WarehouseFull = "M19";
         public const string M_Export = "M20";
         public const string M_Import = "M21";
-        public const string M_AutoExportGuard = "M24";
+        public const string M_ManualExport = "M22";
+        public const string M_ManualImport = "M23";
+        public const string M_AutoExport = "M24";
+        public const string M_AutoImport = "M25";
         public const string M_QrOk = "M26";
         public const string M_Busy = "M27";
         public const string M_MotionDone = "M28";
-        public const string M_StopAuto = "M29";
+        public const string M_StopProcess = "M29";
 
         // Slot Bits (M30..M38)
         public static readonly string[] M_Slots =
         {
-        "M30", "M31", "M32", "M33", "M34", "M35", "M36", "M37", "M38"
-    };
+            "M30", "M31", "M32", "M33", "M34", "M35", "M36", "M37", "M38"
+        };
 
-        // Mirror Bits (M50..M53)
+        // Mirror / Safety Bits (M50..M53)
         public const string M_Mirror_50 = "M50";
         public const string M_Mirror_51 = "M51";
-        public const string M_Mirror_52 = "M52";
+        public const string M_SafeImport_52 = "M52";
         public const string M_Mirror_53 = "M53";
 
-        // Sequence & Target Data Registers (D)
+        // JOG Speed & Pulse Registers (D0..D7)
+        public const string D_JogSpeedX_Neg = "D0";
+        public const string D_JogSpeedX_Pos = "D1";
+        public const string D_JogSpeedZ_Neg = "D2";
+        public const string D_JogSpeedZ_Pos = "D3";
+        public const string D_JogSpeedLift_Neg = "D4";
+        public const string D_JogSpeedLift_Pos = "D5";
+        public const string D_JogPulse_Pos = "D6";
+        public const string D_JogPulse_Neg = "D7";
+
+        // Sequence & Target Registers (D8..D17)
         public const string D_StepImport = "D8";
         public const string D_StepExport = "D9";
         public const string D_TargetX = "D10";
         public const string D_TargetLift = "D11";
         public const string D_TargetZ = "D12";
-
-        // Jog & Slot Selection Registers (D)
-        public const string D_JogActiveAxis = "D13";
-        public const string D_JogDirection = "D14";
-        public const string D_JogPulseCount = "D15";
+        public const string D_ProductX = "D14";
+        public const string D_ProductZ = "D15";
         public const string D_SelectedSlot = "D17";
 
-        // Jog Speed Registers (D)
-        public const string D_JogSpeedX = "D100";
-        public const string D_JogSpeedY = "D102";
-        public const string D_JogSpeedZ = "D104";
-
-        // Current Pulse Counter Registers (D)
+        // Current Pulse Counter Registers (D8132..D8136)
         public const string D_CurrentPulseX = "D8132";
         public const string D_CurrentPulseZ = "D8134";
         public const string D_CurrentPulseLift = "D8136";
@@ -98,23 +135,23 @@ public class PlcManager : MonoBehaviour
     [SerializeField] private string bridgeHost = "127.0.0.1";
     [SerializeField] private int bridgePort = 5000;
 
-    [Header("IO Polling")]
+    [Header("Unified Polling")]
     [SerializeField] private bool enablePolling = true;
-    [SerializeField, Min(0.01f)] private float pollIntervalSeconds = 0.05f;
+    [SerializeField, Min(0.02f)] private float pollIntervalSeconds = 0.15f;
 
-    [Header("Sensors (X)")]
+    [Header("Sensors & Limits (X)")]
     [SerializeField]
     private List<BitWatch> sensors = new List<BitWatch>
     {
-        new BitWatch { label = "Conveyor_X000", address = PlcAddresses.X_Conveyor_000 },
-        new BitWatch { label = "Conveyor_X001", address = PlcAddresses.X_Conveyor_001 },
-        new BitWatch { label = "Limit_X002_HomeX", address = PlcAddresses.X_Limit_002_HomeX },
-        new BitWatch { label = "Limit_X003", address = PlcAddresses.X_Limit_003 },
-        new BitWatch { label = "Limit_X004_HomeZ", address = PlcAddresses.X_Limit_004_HomeZ },
-        new BitWatch { label = "Limit_X005", address = PlcAddresses.X_Limit_005 },
-        new BitWatch { label = "Limit_X006", address = PlcAddresses.X_Limit_006 },
-        new BitWatch { label = "Limit_X007", address = PlcAddresses.X_Limit_007 },
-        new BitWatch { label = "Sensor_X010", address = PlcAddresses.X_Sensor_010 },
+        new BitWatch { label = "Sensor1_X000", address = PlcAddresses.X_Sensor1_Conveyor },
+        new BitWatch { label = "Sensor2_X001", address = PlcAddresses.X_Sensor2_Conveyor },
+        new BitWatch { label = "Limit_X002_Right", address = PlcAddresses.X_Limit_002_Right },
+        new BitWatch { label = "Limit_X003_Left", address = PlcAddresses.X_Limit_003_Left },
+        new BitWatch { label = "Limit_X004_Down", address = PlcAddresses.X_Limit_004_Down },
+        new BitWatch { label = "Limit_X005_Up", address = PlcAddresses.X_Limit_005_Up },
+        new BitWatch { label = "Limit_X006_LiftIn", address = PlcAddresses.X_Limit_006_LiftIn },
+        new BitWatch { label = "Limit_X007_LiftOut", address = PlcAddresses.X_Limit_007_LiftOut },
+        new BitWatch { label = "Sensor3_X010", address = PlcAddresses.X_Sensor3 },
     };
 
     [Header("Monitored M Bits (Status / Slots / Mirrors)")]
@@ -124,26 +161,46 @@ public class PlcManager : MonoBehaviour
         new BitWatch { label = "Run_M2", address = PlcAddresses.M_Run },
         new BitWatch { label = "Auto_M3", address = PlcAddresses.M_Auto },
         new BitWatch { label = "Manual_M4", address = PlcAddresses.M_Manual },
+        new BitWatch { label = "AutoManual_M5", address = PlcAddresses.M_AutoManual },
         new BitWatch { label = "Home_M6", address = PlcAddresses.M_Home },
         new BitWatch { label = "Jog_M9", address = PlcAddresses.M_Jog },
+        new BitWatch { label = "JogCont_M10", address = PlcAddresses.M_JogContinuous_PLSV },
+        new BitWatch { label = "JogPulse_M11", address = PlcAddresses.M_JogPulse_DRVI },
         new BitWatch { label = "WarehouseFull_M19", address = PlcAddresses.M_WarehouseFull },
-        new BitWatch { label = "AutoExportGuard_M24", address = PlcAddresses.M_AutoExportGuard },
+        new BitWatch { label = "AutoExport_M24", address = PlcAddresses.M_AutoExport },
+        new BitWatch { label = "AutoImport_M25", address = PlcAddresses.M_AutoImport },
+        new BitWatch { label = "Busy_M27", address = PlcAddresses.M_Busy },
         new BitWatch { label = "MotionDone_M28", address = PlcAddresses.M_MotionDone },
 
-        new BitWatch { label = "Slot0_M30", address = "M30" },
-        new BitWatch { label = "Slot1_M31", address = "M31" },
-        new BitWatch { label = "Slot2_M32", address = "M32" },
-        new BitWatch { label = "Slot3_M33", address = "M33" },
-        new BitWatch { label = "Slot4_M34", address = "M34" },
-        new BitWatch { label = "Slot5_M35", address = "M35" },
-        new BitWatch { label = "Slot6_M36", address = "M36" },
-        new BitWatch { label = "Slot7_M37", address = "M37" },
-        new BitWatch { label = "Slot8_M38", address = "M38" },
+        new BitWatch { label = "Slot1_M30", address = PlcAddresses.M_Slots[0] },
+        new BitWatch { label = "Slot2_M31", address = PlcAddresses.M_Slots[1] },
+        new BitWatch { label = "Slot3_M32", address = PlcAddresses.M_Slots[2] },
+        new BitWatch { label = "Slot4_M33", address = PlcAddresses.M_Slots[3] },
+        new BitWatch { label = "Slot5_M34", address = PlcAddresses.M_Slots[4] },
+        new BitWatch { label = "Slot6_M35", address = PlcAddresses.M_Slots[5] },
+        new BitWatch { label = "Slot7_M36", address = PlcAddresses.M_Slots[6] },
+        new BitWatch { label = "Slot8_M37", address = PlcAddresses.M_Slots[7] },
+        new BitWatch { label = "Slot9_M38", address = PlcAddresses.M_Slots[8] },
 
         new BitWatch { label = "Mirror_M50", address = PlcAddresses.M_Mirror_50 },
         new BitWatch { label = "Mirror_M51", address = PlcAddresses.M_Mirror_51 },
-        new BitWatch { label = "Mirror_M52", address = PlcAddresses.M_Mirror_52 },
+        new BitWatch { label = "SafeImport_M52", address = PlcAddresses.M_SafeImport_52 },
         new BitWatch { label = "Mirror_M53", address = PlcAddresses.M_Mirror_53 },
+    };
+
+    [Header("Monitored D Registers (Motion / Steps)")]
+    [SerializeField]
+    private List<RegisterWatch> monitoredRegisters = new List<RegisterWatch>
+    {
+        new RegisterWatch { label = "StepImport_D8", address = PlcAddresses.D_StepImport, readCommand = "READ " + PlcAddresses.D_StepImport },
+        new RegisterWatch { label = "StepExport_D9", address = PlcAddresses.D_StepExport, readCommand = "READ " + PlcAddresses.D_StepExport },
+        new RegisterWatch { label = "TargetX_D10", address = PlcAddresses.D_TargetX, readCommand = "READ " + PlcAddresses.D_TargetX },
+        new RegisterWatch { label = "TargetLift_D11", address = PlcAddresses.D_TargetLift, readCommand = "READ " + PlcAddresses.D_TargetLift },
+        new RegisterWatch { label = "TargetZ_D12", address = PlcAddresses.D_TargetZ, readCommand = "READ " + PlcAddresses.D_TargetZ },
+        new RegisterWatch { label = "SelectedSlot_D17", address = PlcAddresses.D_SelectedSlot, readCommand = "READ " + PlcAddresses.D_SelectedSlot },
+        new RegisterWatch { label = "PulseX_D8132", address = PlcAddresses.D_CurrentPulseX, readCommand = "READ " + PlcAddresses.D_CurrentPulseX },
+        new RegisterWatch { label = "PulseZ_D8134", address = PlcAddresses.D_CurrentPulseZ, readCommand = "READ " + PlcAddresses.D_CurrentPulseZ },
+        new RegisterWatch { label = "PulseLift_D8136", address = PlcAddresses.D_CurrentPulseLift, readCommand = "READ " + PlcAddresses.D_CurrentPulseLift },
     };
 
     private TcpClient client;
@@ -154,16 +211,21 @@ public class PlcManager : MonoBehaviour
     private Coroutine pollCoroutine;
     private WaitForSeconds pollWait;
 
+    private readonly Dictionary<string, int> _registerCache = new Dictionary<string, int>(32);
+
     public event Action OnPlcConnected;
     public event Action OnPlcDisconnected;
     public event Action<string, string, bool> OnSensorChanged;
     public event Action<string, string, bool> OnMBitChanged;
+    public event Action<string, string, int> OnRegisterChanged;
+    public event Action OnPolledCycle;
 
     public bool IsConnected => isConnected;
 
     private void Awake()
     {
-        pollWait = new WaitForSeconds(pollIntervalSeconds);
+        pollWait = new WaitForSeconds(Mathf.Max(0.02f, pollIntervalSeconds));
+        EnsureReadCommands();
     }
 
     private void Start()
@@ -175,6 +237,19 @@ public class PlcManager : MonoBehaviour
 
         UpdateStatus("Disconnected");
         RefreshConnectionButtonUi();
+    }
+
+    private void EnsureReadCommands()
+    {
+        for (int i = 0; i < monitoredRegisters.Count; i++)
+        {
+            RegisterWatch reg = monitoredRegisters[i];
+            if (string.IsNullOrEmpty(reg.readCommand) && !string.IsNullOrWhiteSpace(reg.address))
+            {
+                reg.readCommand = "READ " + reg.address;
+                monitoredRegisters[i] = reg;
+            }
+        }
     }
 
     public void ToggleConnection()
@@ -211,10 +286,11 @@ public class PlcManager : MonoBehaviour
 
             if (response == "OK")
             {
+                _registerCache.Clear();
                 isConnected = true;
                 Debug.Log("Successfully connected to Mitsubishi PLC / GX Simulator!");
                 UpdateStatus("Connected");
-                StartIoPolling();
+                StartPolling();
                 OnPlcConnected?.Invoke();
             }
             else
@@ -237,14 +313,61 @@ public class PlcManager : MonoBehaviour
         }
     }
 
+    public bool TryReadBit(string deviceCode, out bool state)
+    {
+        state = false;
+        if (!TryReadDeviceRegister(deviceCode, out int rawValue))
+        {
+            return false;
+        }
+
+        state = rawValue != 0;
+        return true;
+    }
+
+    public bool TryReadCachedCommand(string prebuiltReadCommand, string deviceCode, out int value)
+    {
+        value = 0;
+        if (!isConnected)
+        {
+            if (!string.IsNullOrEmpty(deviceCode) && _registerCache.TryGetValue(deviceCode, out int cachedFallback))
+            {
+                value = cachedFallback;
+                return true;
+            }
+            return false;
+        }
+
+        string cmd = !string.IsNullOrEmpty(prebuiltReadCommand) ? prebuiltReadCommand : $"READ {deviceCode}";
+        string response = SendCommand(cmd);
+        if (response != null && response.StartsWith("OK ") && int.TryParse(response.AsSpan(3), out value))
+        {
+            if (!string.IsNullOrEmpty(deviceCode))
+            {
+                _registerCache[deviceCode] = value;
+            }
+            return true;
+        }
+
+        if (!string.IsNullOrEmpty(deviceCode) && _registerCache.TryGetValue(deviceCode, out int cachedOnError))
+        {
+            value = cachedOnError;
+            return true;
+        }
+
+        Debug.LogError($"Failed to read {deviceCode}: {response}");
+        return false;
+    }
+
     public bool TryReadDeviceRegister(string deviceCode, out int value)
     {
         value = 0;
         if (!isConnected) return false;
 
-        string response = SendCommand($"READ {deviceCode}");
-        if (response != null && response.StartsWith("OK ") && int.TryParse(response.Substring(3), out value))
+        string response = SendCommand("READ " + deviceCode);
+        if (response != null && response.StartsWith("OK ") && int.TryParse(response.AsSpan(3), out value))
         {
+            _registerCache[deviceCode] = value;
             return true;
         }
 
@@ -259,6 +382,7 @@ public class PlcManager : MonoBehaviour
         string response = SendCommand($"WRITE {deviceCode} {value}");
         if (response == "OK")
         {
+            _registerCache[deviceCode] = value;
             Debug.Log($"Set {deviceCode} = {value}");
         }
         else
@@ -295,6 +419,20 @@ public class PlcManager : MonoBehaviour
         return false;
     }
 
+    public bool TryGetRegisterValue(string dAddress, out int value)
+    {
+        value = 0;
+        for (int i = 0; i < monitoredRegisters.Count; i++)
+        {
+            if (monitoredRegisters[i].address == dAddress)
+            {
+                value = monitoredRegisters[i].currentValue;
+                return true;
+            }
+        }
+        return _registerCache.TryGetValue(dAddress, out value);
+    }
+
     public void WriteMBit(string mAddress, bool active)
     {
         if (!isConnected || string.IsNullOrWhiteSpace(mAddress)) return;
@@ -314,25 +452,30 @@ public class PlcManager : MonoBehaviour
         WriteMBit(mAddress, false);
     }
 
-    public void StartIoPolling()
+    public void StartPolling()
     {
         if (!enablePolling || pollCoroutine != null || !isConnected) return;
-        pollCoroutine = StartCoroutine(PollIoLoop());
+        pollCoroutine = StartCoroutine(PollUnifiedLoop());
     }
 
-    public void StopIoPolling()
+    public void StopPolling()
     {
         if (pollCoroutine == null) return;
         StopCoroutine(pollCoroutine);
         pollCoroutine = null;
     }
 
-    private IEnumerator PollIoLoop()
+    public void StartIoPolling() => StartPolling();
+    public void StopIoPolling() => StopPolling();
+
+    private IEnumerator PollUnifiedLoop()
     {
         while (isConnected)
         {
             PollBitList(sensors, isSensor: true);
             PollBitList(monitoredMBits, isSensor: false);
+            PollRegisterList(monitoredRegisters);
+            OnPolledCycle?.Invoke();
             yield return pollWait;
         }
 
@@ -348,26 +491,40 @@ public class PlcManager : MonoBehaviour
             BitWatch entry = list[i];
             if (string.IsNullOrWhiteSpace(entry.address)) continue;
 
-            if (TryReadDeviceRegister(entry.address, out int rawValue))
+            if (TryReadBit(entry.address, out bool nextState) && nextState != entry.currentState)
             {
-                bool nextState = rawValue != 0;
-                if (nextState != entry.currentState)
-                {
-                    entry.currentState = nextState;
-                    list[i] = entry;
+                entry.currentState = nextState;
+                list[i] = entry;
 
-                    if (isSensor)
-                        OnSensorChanged?.Invoke(entry.label, entry.address, nextState);
-                    else
-                        OnMBitChanged?.Invoke(entry.label, entry.address, nextState);
-                }
+                if (isSensor)
+                    OnSensorChanged?.Invoke(entry.label, entry.address, nextState);
+                else
+                    OnMBitChanged?.Invoke(entry.label, entry.address, nextState);
+            }
+        }
+    }
+
+    private void PollRegisterList(List<RegisterWatch> list)
+    {
+        if (!isConnected) return;
+
+        for (int i = 0; i < list.Count; i++)
+        {
+            RegisterWatch entry = list[i];
+            if (string.IsNullOrWhiteSpace(entry.address)) continue;
+
+            if (TryReadCachedCommand(entry.readCommand, entry.address, out int nextValue) && nextValue != entry.currentValue)
+            {
+                entry.currentValue = nextValue;
+                list[i] = entry;
+                OnRegisterChanged?.Invoke(entry.label, entry.address, nextValue);
             }
         }
     }
 
     public void DisconnectFromPlc()
     {
-        StopIoPolling();
+        StopPolling();
         if (!isConnected)
         {
             RefreshConnectionButtonUi();
@@ -427,5 +584,5 @@ public class PlcManager : MonoBehaviour
         if (statusText != null) statusText.text = message;
     }
 
-    private void OnDisable() => DisconnectFromPlc();
+    private void OnDestroy() => DisconnectFromPlc();
 }

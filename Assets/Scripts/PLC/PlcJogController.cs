@@ -3,49 +3,49 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
-using Addresses = PlcManager.PlcAddresses;
+using Addr = PlcManager.PlcAddresses;
 
 public class PlcJogController : MonoBehaviour
 {
     public enum JogAxis
     {
-        X = 0,    // X Axis: Move right (+1) / Move left (-1)
-        Lift = 1, // Lift / Y Axis: Move out (+1) / Move in (-1)
-        Z = 2     // Z Axis: Move up (+1) / Move down (-1)
+        X = 0,    // M12 (right / +1), M13 (left / -1), speed D0/D1
+        Lift = 1, // M17 (out / +1), M16 (in / -1), speed D4/D5
+        Z = 2     // M15 (up / +1), M14 (down / -1), speed D2/D3
     }
 
     public enum JogRunMode
     {
-        ContinuousHold = 0, // Continuous jog (Hold to move) -> M10 (PLSV)
-        PulseCount = 1      // Pulse jog (Enter pulse count) -> M11 (DRVI)
+        ContinuousHold = 0, // M10 -> PLSV
+        PulseCount = 1      // M11 -> DRVI
     }
 
     [Header("References")]
     [SerializeField] private PlcManager plcManager;
 
     [Header("X Axis JOG UI (Optional)")]
-    [SerializeField] private Button xRightButton;      // Move right (+1)
-    [SerializeField] private Button xLeftButton;       // Move left (-1)
+    [SerializeField] private Button xRightButton;      // +1 -> M12
+    [SerializeField] private Button xLeftButton;       // -1 -> M13
     [SerializeField] private Button xSetHomeButton;
     [SerializeField] private TMP_InputField xSpeedInput;
     [SerializeField] private Button xSpeedOkButton;
 
     [Header("Y / Lift Axis JOG UI (Optional)")]
-    [SerializeField] private Button yOutButton;        // Move out (+1)
-    [SerializeField] private Button yInButton;         // Move in (-1)
+    [SerializeField] private Button yOutButton;        // +1 -> M17
+    [SerializeField] private Button yInButton;         // -1 -> M16
     [SerializeField] private Button ySetHomeButton;
     [SerializeField] private TMP_InputField ySpeedInput;
     [SerializeField] private Button ySpeedOkButton;
 
     [Header("Z Axis JOG UI (Optional)")]
-    [SerializeField] private Button zUpButton;         // Move up (+1)
-    [SerializeField] private Button zDownButton;       // Move down (-1)
+    [SerializeField] private Button zUpButton;         // +1 -> M15
+    [SerializeField] private Button zDownButton;       // -1 -> M14
     [SerializeField] private Button zSetHomeButton;
     [SerializeField] private TMP_InputField zSpeedInput;
     [SerializeField] private Button zSpeedOkButton;
 
     [Header("JOG Mode & Pulse Count UI (Optional)")]
-    [SerializeField] private Toggle jogPulseModeToggle; // OFF = Continuous (M10), ON = Pulse Count (M11)
+    [SerializeField] private Toggle jogPulseModeToggle; // OFF = M10, ON = M11
     [SerializeField] private TextMeshProUGUI jogPulseModeLabel;
     [SerializeField] private TMP_InputField pulseCountInput;
     [SerializeField] private Button pulseCountOkButton;
@@ -53,6 +53,7 @@ public class PlcJogController : MonoBehaviour
     [Header("JOG Defaults & Timing")]
     [SerializeField] private int defaultPulseCount = 500;
     [SerializeField] private float pulseDuration = 0.15f;
+    [SerializeField] private bool enableDebugLogs = false;
 
     public event Action<JogRunMode> OnJogRunModeChanged;
     public event Action<bool> OnJogHoldingChanged;
@@ -60,6 +61,8 @@ public class PlcJogController : MonoBehaviour
     private JogRunMode _jogRunMode = JogRunMode.ContinuousHold;
     private int _configuredPulseCount = 500;
     private bool _isHoldingJog;
+    private bool _jogBitActive;
+    private string _activeDirBit;
 
     public JogRunMode CurrentJogRunMode => _jogRunMode;
     public int ConfiguredPulseCount => _configuredPulseCount;
@@ -75,7 +78,7 @@ public class PlcJogController : MonoBehaviour
         _configuredPulseCount = Mathf.Max(1, defaultPulseCount);
         if (pulseCountInput != null)
         {
-            pulseCountInput.text = _configuredPulseCount.ToString();
+            pulseCountInput.SetTextWithoutNotify(_configuredPulseCount.ToString());
         }
 
         SyncModeToggle();
@@ -187,6 +190,8 @@ public class PlcJogController : MonoBehaviour
 
     private void HandlePlcDisconnected()
     {
+        _jogBitActive = false;
+        _activeDirBit = null;
         SetHoldingState(false);
     }
 
@@ -209,7 +214,18 @@ public class PlcJogController : MonoBehaviour
         SyncModeToggle();
         UpdateJogPulseModeLabel();
         OnJogRunModeChanged?.Invoke(_jogRunMode);
-        Debug.Log($"[PlcJogController] JOG Run Mode = {_jogRunMode}");
+
+        if (plcManager != null && plcManager.IsConnected)
+        {
+            bool isPulse = _jogRunMode == JogRunMode.PulseCount;
+            plcManager.WriteMBit(Addr.M_JogContinuous_PLSV, !isPulse);
+            plcManager.WriteMBit(Addr.M_JogPulse_DRVI, isPulse);
+        }
+
+        if (enableDebugLogs)
+        {
+            Debug.Log($"[PlcJogController] JOG Run Mode = {_jogRunMode}");
+        }
     }
 
     private void SyncModeToggle()
@@ -225,8 +241,8 @@ public class PlcJogController : MonoBehaviour
         if (jogPulseModeLabel != null)
         {
             jogPulseModeLabel.text = _jogRunMode == JogRunMode.PulseCount
-                ? "Pulse (M11)"
-                : "Continuous (M10)";
+                ? $"Pulse ({Addr.M_JogPulse_DRVI})"
+                : $"Continuous ({Addr.M_JogContinuous_PLSV})";
         }
     }
 
@@ -239,11 +255,15 @@ public class PlcJogController : MonoBehaviour
             _configuredPulseCount = parsed;
             if (plcManager != null && plcManager.IsConnected)
             {
-                plcManager.WriteDeviceRegister(Addresses.D_JogPulseCount, _configuredPulseCount);
+                plcManager.WriteDeviceRegister(Addr.D_JogPulse_Pos, _configuredPulseCount);
+                plcManager.WriteDeviceRegister(Addr.D_JogPulse_Neg, _configuredPulseCount);
             }
-            Debug.Log($"[PlcJogController] Pulse count = {_configuredPulseCount} ({Addresses.D_JogPulseCount}).");
+            if (enableDebugLogs)
+            {
+                Debug.Log($"[PlcJogController] Pulse count = {_configuredPulseCount} ({Addr.D_JogPulse_Pos}/{Addr.D_JogPulse_Neg}).");
+            }
         }
-        else
+        else if (enableDebugLogs)
         {
             Debug.LogWarning("[PlcJogController] Invalid pulse count. Enter a positive integer.");
         }
@@ -259,25 +279,34 @@ public class PlcJogController : MonoBehaviour
             _ => null
         };
 
-        string speedReg = axis switch
-        {
-            JogAxis.X => Addresses.D_JogSpeedX,
-            JogAxis.Lift => Addresses.D_JogSpeedY,
-            JogAxis.Z => Addresses.D_JogSpeedZ,
-            _ => Addresses.D_JogSpeedX
-        };
-
         if (input == null) return;
 
         if (int.TryParse(input.text.Trim(), out int speed) && speed >= 0)
         {
             if (plcManager != null && plcManager.IsConnected)
             {
-                plcManager.WriteDeviceRegister(speedReg, speed);
+                switch (axis)
+                {
+                    case JogAxis.X:
+                        plcManager.WriteDeviceRegister(Addr.D_JogSpeedX_Neg, speed);
+                        plcManager.WriteDeviceRegister(Addr.D_JogSpeedX_Pos, speed);
+                        break;
+                    case JogAxis.Lift:
+                        plcManager.WriteDeviceRegister(Addr.D_JogSpeedLift_Neg, speed);
+                        plcManager.WriteDeviceRegister(Addr.D_JogSpeedLift_Pos, speed);
+                        break;
+                    case JogAxis.Z:
+                        plcManager.WriteDeviceRegister(Addr.D_JogSpeedZ_Neg, speed);
+                        plcManager.WriteDeviceRegister(Addr.D_JogSpeedZ_Pos, speed);
+                        break;
+                }
             }
-            Debug.Log($"[PlcJogController] Axis {axis} speed = {speed} ({speedReg}).");
+            if (enableDebugLogs)
+            {
+                Debug.Log($"[PlcJogController] Axis {axis} speed = {speed}.");
+            }
         }
-        else
+        else if (enableDebugLogs)
         {
             Debug.LogWarning($"[PlcJogController] Invalid speed for axis {axis}.");
         }
@@ -287,36 +316,74 @@ public class PlcJogController : MonoBehaviour
     {
         if (plcManager == null || !plcManager.IsConnected) return;
 
-        plcManager.WriteDeviceRegister(Addresses.D_JogActiveAxis, (int)axis);
-        plcManager.PulseMBit(Addresses.M_Home, pulseDuration);
-        Debug.Log($"[PlcJogController] Set Home for axis {axis}.");
+        plcManager.PulseMBit(Addr.M_Home, pulseDuration);
+        if (enableDebugLogs)
+        {
+            Debug.Log($"[PlcJogController] Trigger Home for axis {axis}.");
+        }
+    }
+
+    private static string GetDirectionBit(JogAxis axis, int dirSign)
+    {
+        return (axis, dirSign) switch
+        {
+            (JogAxis.X, > 0) => Addr.M_JogXRight,
+            (JogAxis.X, < 0) => Addr.M_JogXLeft,
+            (JogAxis.Z, > 0) => Addr.M_JogZUp,
+            (JogAxis.Z, < 0) => Addr.M_JogZDown,
+            (JogAxis.Lift, > 0) => Addr.M_JogLiftOut,
+            (JogAxis.Lift, < 0) => Addr.M_JogLiftIn,
+            _ => Addr.M_JogXRight
+        };
     }
 
     public void OnJogButtonPressed(JogAxis axis, int direction)
     {
         if (plcManager == null || !plcManager.IsConnected)
         {
-            Debug.LogWarning("[PlcJogController] PLC not connected.");
+            if (enableDebugLogs)
+            {
+                Debug.LogWarning("[PlcJogController] PLC not connected.");
+            }
             return;
         }
 
         int dirSign = direction >= 0 ? 1 : -1;
+        string dirBit = GetDirectionBit(axis, dirSign);
 
-        plcManager.WriteMBit(Addresses.M_Jog, true);
-        plcManager.WriteDeviceRegister(Addresses.D_JogActiveAxis, (int)axis);
-        plcManager.WriteDeviceRegister(Addresses.D_JogDirection, dirSign);
+        if (!_jogBitActive)
+        {
+            plcManager.WriteMBit(Addr.M_Jog, true);
+            _jogBitActive = true;
+        }
+
+        if (!string.IsNullOrEmpty(_activeDirBit) && _activeDirBit != dirBit)
+        {
+            plcManager.WriteMBit(_activeDirBit, false);
+        }
+
+        _activeDirBit = dirBit;
 
         if (_jogRunMode == JogRunMode.ContinuousHold)
         {
+            plcManager.WriteMBit(Addr.M_JogContinuous_PLSV, true);
+            plcManager.WriteMBit(dirBit, true);
             SetHoldingState(true);
-            plcManager.WriteMBit(Addresses.M_JogContinuous_PLSV, true);
-            Debug.Log($"[PlcJogController] Holding Continuous JOG on {axis} dir={dirSign} (M10=1).");
+            if (enableDebugLogs)
+            {
+                Debug.Log($"[PlcJogController] Continuous JOG ON {dirBit} ({Addr.M_JogContinuous_PLSV}=1).");
+            }
         }
         else
         {
-            plcManager.WriteDeviceRegister(Addresses.D_JogPulseCount, dirSign * _configuredPulseCount);
-            plcManager.PulseMBit(Addresses.M_JogPulse_DRVI, pulseDuration);
-            Debug.Log($"[PlcJogController] Pulse JOG on {axis} pulses={dirSign * _configuredPulseCount} (M11 pulsed).");
+            string pulseReg = dirSign >= 0 ? Addr.D_JogPulse_Pos : Addr.D_JogPulse_Neg;
+            plcManager.WriteDeviceRegister(pulseReg, _configuredPulseCount);
+            plcManager.WriteMBit(Addr.M_JogPulse_DRVI, true);
+            plcManager.WriteMBit(dirBit, true);
+            if (enableDebugLogs)
+            {
+                Debug.Log($"[PlcJogController] Pulse JOG ON {dirBit} pulses={_configuredPulseCount} ({pulseReg}).");
+            }
         }
     }
 
@@ -331,9 +398,23 @@ public class PlcJogController : MonoBehaviour
     public void StopActiveJog()
     {
         SetHoldingState(false);
-        if (plcManager == null || !plcManager.IsConnected) return;
 
-        plcManager.WriteMBit(Addresses.M_JogContinuous_PLSV, false);
-        plcManager.WriteMBit(Addresses.M_JogPulse_DRVI, false);
+        if (plcManager == null || !plcManager.IsConnected)
+        {
+            _jogBitActive = false;
+            _activeDirBit = null;
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(_activeDirBit))
+        {
+            plcManager.WriteMBit(_activeDirBit, false);
+            _activeDirBit = null;
+        }
+
+        if (_jogRunMode == JogRunMode.ContinuousHold)
+        {
+            plcManager.WriteMBit(Addr.M_JogContinuous_PLSV, false);
+        }
     }
 }

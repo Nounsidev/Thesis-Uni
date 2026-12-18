@@ -13,12 +13,14 @@ namespace SmartWarehouse.UI
         QrGenerator,
         QrScanner,
         Plc,
+        JogMode,
     }
 
     public class UiHandler : MonoBehaviour
     {
         [SerializeField] GameObject[] panels;
         [SerializeField] Button[] switchButtons;
+        [SerializeField] PanelType defaultPanel;
 
         private int currentPanelId;
         public static UiHandler Instance { get; private set; }
@@ -26,11 +28,6 @@ namespace SmartWarehouse.UI
         private void Awake()
         {
             Instance = this;
-        }
-
-        private void Start()
-        {
-
             for (int i = 0; i < panels.Length; i++)
             {
                 int iCpy = i;
@@ -56,7 +53,7 @@ namespace SmartWarehouse.UI
                 panels[i].SetActive(false);
             }
 
-            panels[0].SetActive(true);
+            panels[(int)defaultPanel].SetActive(true);
         }
 
         private void SwitchButton(int buttonId)

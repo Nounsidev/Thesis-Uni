@@ -9,9 +9,9 @@ public class PlcJogController : MonoBehaviour
 {
     public enum JogAxis
     {
-        X = 0,    // M12 (right / +1), M13 (left / -1), speed D0/D1
-        Lift = 1, // M17 (out / +1), M16 (in / -1), speed D4/D5
-        Z = 2     // M15 (up / +1), M14 (down / -1), speed D2/D3
+        X = 0,    // M12 (right / +1), M13 (left / -1), speed D0/D1, pulse D8132/D8133
+        Lift = 1, // M17 (out / +1), M16 (in / -1), speed D4/D5, pulse D8136/D8137
+        Z = 2     // M15 (up / +1), M14 (down / -1), speed D2/D3, pulse D8134/D8135
     }
 
     public enum JogRunMode
@@ -316,10 +316,31 @@ public class PlcJogController : MonoBehaviour
     {
         if (plcManager == null || !plcManager.IsConnected) return;
 
-        plcManager.PulseMBit(Addr.M_Home, pulseDuration);
+        if (_isHoldingJog)
+        {
+            if (enableDebugLogs)
+            {
+                Debug.LogWarning($"[PlcJogController] Skipped SetHome for {axis} while JOG is holding.");
+            }
+            return;
+        }
+
+        switch (axis)
+        {
+            case JogAxis.X:
+                plcManager.WriteDeviceRegister32(Addr.D_CurrentPulseX, Addr.D_CurrentPulseX_High, 0);
+                break;
+            case JogAxis.Z:
+                plcManager.WriteDeviceRegister32(Addr.D_CurrentPulseZ, Addr.D_CurrentPulseZ_High, 0);
+                break;
+            case JogAxis.Lift:
+                plcManager.WriteDeviceRegister32(Addr.D_CurrentPulseLift, Addr.D_CurrentPulseLift_High, 0);
+                break;
+        }
+
         if (enableDebugLogs)
         {
-            Debug.Log($"[PlcJogController] Trigger Home for axis {axis}.");
+            Debug.Log($"[PlcJogController] Zeroed 32-bit pulse counter for axis {axis}.");
         }
     }
 

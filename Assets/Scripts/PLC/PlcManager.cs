@@ -116,10 +116,13 @@ public class PlcManager : MonoBehaviour
         public const string D_ProductZ = "D15";
         public const string D_SelectedSlot = "D17";
 
-        // Current Pulse Counter Registers (D8132..D8136)
+        // Current Pulse Counter Registers (D8132..D8137)
         public const string D_CurrentPulseX = "D8132";
+        public const string D_CurrentPulseX_High = "D8133";
         public const string D_CurrentPulseZ = "D8134";
+        public const string D_CurrentPulseZ_High = "D8135";
         public const string D_CurrentPulseLift = "D8136";
+        public const string D_CurrentPulseLift_High = "D8137";
     }
 
     [Header("UI References")]
@@ -211,6 +214,7 @@ public class PlcManager : MonoBehaviour
     private Coroutine pollCoroutine;
     private WaitForSeconds pollWait;
 
+    private readonly object _ioLock = new object();
     private readonly Dictionary<string, int> _registerCache = new Dictionary<string, int>(32);
 
     public event Action OnPlcConnected;
@@ -391,6 +395,19 @@ public class PlcManager : MonoBehaviour
         }
     }
 
+    public void WriteDeviceRegister32(string lowAddress, string highAddress, int value = 0)
+    {
+        if (!isConnected) return;
+
+        short lowWord = unchecked((short)(value & 0xFFFF));
+        short highWord = unchecked((short)((value >> 16) & 0xFFFF));
+
+        if (!string.IsNullOrWhiteSpace(lowAddress))
+            WriteDeviceRegister(lowAddress, lowWord);
+        if (!string.IsNullOrWhiteSpace(highAddress))
+            WriteDeviceRegister(highAddress, highWord);
+    }
+
     public bool TryGetSensorState(string xAddress, out bool state)
     {
         state = false;
@@ -558,14 +575,20 @@ public class PlcManager : MonoBehaviour
 
     private string SendCommand(string cmd)
     {
-        try
+        lock (_ioLock)
         {
-            writer.WriteLine(cmd);
-            return reader.ReadLine();
-        }
-        catch (Exception ex)
-        {
-            return $"ERR {ex.Message}";
+            if (!isConnected || writer == null || reader == null)
+                return "ERR Not connected";
+
+            try
+            {
+                writer.WriteLine(cmd);
+                return reader.ReadLine();
+            }
+            catch (Exception ex)
+            {
+                return $"ERR {ex.Message}";
+            }
         }
     }
 
@@ -584,5 +607,13 @@ public class PlcManager : MonoBehaviour
         if (statusText != null) statusText.text = message;
     }
 
-    private void OnDestroy() => DisconnectFromPlc();
+    private void OnDestroy()
+    {
+        StopPolling();
+        if (isConnected)
+        {
+            CleanupSocket();
+            isConnected = false;
+        }
+    }
 }

@@ -31,6 +31,7 @@ public class PlcMainController : MonoBehaviour
         public QueueSourceMode sourceMode;
         public string productId;
         public int quantity;
+        public int manualShelfId;
         public int manualSlotNumber;
     }
 
@@ -117,9 +118,13 @@ public class PlcMainController : MonoBehaviour
     [SerializeField] private float qrScanTimeoutSeconds = 30f;
 
     [Header("Manual Mode UI")]
+    [SerializeField] private TextMeshProUGUI manualSelectedShelfText;
+    [SerializeField] private string manualShelfFormat = "Selected Shelf: {0}";
     [SerializeField] private TextMeshProUGUI manualSelectedSlotText;
     [SerializeField] private string manualSlotFormat = "Selected Slot: {0}";
     [SerializeField] private bool manualConfirmIsImport = true;
+    [SerializeField] private List<ShelfRowUI> manualShelfRows = new List<ShelfRowUI>();
+    [SerializeField] private List<StockSlotUIElement> manualSlotButtons = new List<StockSlotUIElement>();
 
     [Header("Common Confirm & Warning UI")]
     [SerializeField] private Button confirmButton;
@@ -147,6 +152,7 @@ public class PlcMainController : MonoBehaviour
     public event Action<string, string, bool> OnMBitChanged;
     public event Action<bool> OnAutoManualModeChanged;
     public event Action<int> OnSelectedSlotChanged;
+    public event Action<int, int> OnSelectedShelfAndSlotChanged;
     public event Action<IReadOnlyList<QueueTask>, QueueTask?> OnQueueChanged;
     public event Action<QueueTask> OnTaskStarted;
     public event Action<QueueTask> OnTaskCompleted;
@@ -171,6 +177,7 @@ public class PlcMainController : MonoBehaviour
 
     private bool _isManualMode;
     private bool _isMasterStopped;
+    private int _selectedShelfId;
     private int _selectedSlotNumber = 1;
 
     private bool _waitingForQrScan;
@@ -195,6 +202,7 @@ public class PlcMainController : MonoBehaviour
             return true;
         }
     }
+    public int SelectedShelfId => _selectedShelfId;
     public int SelectedSlotNumber => _selectedSlotNumber;
     public int PendingQueueCount => _pendingTasks.Count;
     public bool IsQueuePaused => _isQueuePaused;
@@ -222,7 +230,7 @@ public class PlcMainController : MonoBehaviour
         ClearWarning();
         RefreshModePanels(_isManualMode);
         UpdateAutoManualButtonLabel();
-        RefreshManualSlotLabel(_selectedSlotNumber);
+        RefreshManualSlotLabel(_selectedShelfId, _selectedSlotNumber);
         RefreshQueueUi();
     }
 
@@ -292,6 +300,25 @@ public class PlcMainController : MonoBehaviour
         if (autoManualToggleButton != null) autoManualToggleButton.onClick.AddListener(ToggleAutoManualMode);
         if (confirmButton != null) confirmButton.onClick.AddListener(ConfirmCurrentMode);
         if (clearQueueButton != null) clearQueueButton.onClick.AddListener(CancelCurrentAndClearQueue);
+
+        for (int i = 0; i < manualShelfRows.Count; i++)
+        {
+            ShelfRowUI rowUi = manualShelfRows[i];
+            if (rowUi == null) continue;
+            rowUi.OnRowSlotSelected -= HandleManualSlotSelected;
+            rowUi.OnRowSlotSelected += HandleManualSlotSelected;
+        }
+
+        for (int i = 0; i < manualSlotButtons.Count; i++)
+        {
+            StockSlotUIElement slotUi = manualSlotButtons[i];
+            if (slotUi == null) continue;
+            int shelfId = slotUi.ShelfId >= 0 ? slotUi.ShelfId : _selectedShelfId;
+            int slotIndex = slotUi.SlotIndex >= 0 ? slotUi.SlotIndex : i;
+            slotUi.SetSlotCoordinates(shelfId, slotIndex);
+            slotUi.OnSlotSelected -= HandleManualSlotSelected;
+            slotUi.OnSlotSelected += HandleManualSlotSelected;
+        }
     }
 
     private void UnbindUi()
@@ -302,6 +329,53 @@ public class PlcMainController : MonoBehaviour
         if (autoManualToggleButton != null) autoManualToggleButton.onClick.RemoveListener(ToggleAutoManualMode);
         if (confirmButton != null) confirmButton.onClick.RemoveListener(ConfirmCurrentMode);
         if (clearQueueButton != null) clearQueueButton.onClick.RemoveListener(CancelCurrentAndClearQueue);
+
+        for (int i = 0; i < manualShelfRows.Count; i++)
+        {
+            ShelfRowUI rowUi = manualShelfRows[i];
+            if (rowUi == null) continue;
+            rowUi.OnRowSlotSelected -= HandleManualSlotSelected;
+        }
+
+        for (int i = 0; i < manualSlotButtons.Count; i++)
+        {
+            StockSlotUIElement slotUi = manualSlotButtons[i];
+            if (slotUi == null) continue;
+            slotUi.OnSlotSelected -= HandleManualSlotSelected;
+        }
+    }
+
+    private void HandleManualSlotSelected(int shelfId, int slotIndex, StockSlot slotData)
+    {
+        if (!_isManualMode) return;
+        SelectShelfAndSlotByIndex(shelfId, slotIndex);
+    }
+
+    public void RegisterManualShelfRow(ShelfRowUI rowUi)
+    {
+        if (rowUi == null) return;
+        rowUi.OnRowSlotSelected -= HandleManualSlotSelected;
+        rowUi.OnRowSlotSelected += HandleManualSlotSelected;
+    }
+
+    public void UnregisterManualShelfRow(ShelfRowUI rowUi)
+    {
+        if (rowUi == null) return;
+        rowUi.OnRowSlotSelected -= HandleManualSlotSelected;
+    }
+
+    public void RegisterManualSlotElement(StockSlotUIElement slotUi, int shelfId, int slotIndex)
+    {
+        if (slotUi == null) return;
+        slotUi.SetSlotCoordinates(shelfId, slotIndex);
+        slotUi.OnSlotSelected -= HandleManualSlotSelected;
+        slotUi.OnSlotSelected += HandleManualSlotSelected;
+    }
+
+    public void UnregisterManualSlotElement(StockSlotUIElement slotUi)
+    {
+        if (slotUi == null) return;
+        slotUi.OnSlotSelected -= HandleManualSlotSelected;
     }
 
     private void SyncScannerGate()
@@ -376,7 +450,7 @@ public class PlcMainController : MonoBehaviour
                 plcManager.WriteDeviceRegister(Addresses.D_SelectedSlot, clampedSlot);
             }
 
-            EnqueueImportOrExport(manualConfirmIsImport, string.Empty, clampedSlot);
+            EnqueueImportOrExport(manualConfirmIsImport, string.Empty, clampedSlot, _selectedShelfId);
             ClearManualDisplay();
             return;
         }
@@ -414,6 +488,7 @@ public class PlcMainController : MonoBehaviour
             sourceMode = QueueSourceMode.Auto,
             productId = productId,
             quantity = quantity,
+            manualShelfId = 0,
             manualSlotNumber = 0
         });
 
@@ -438,6 +513,11 @@ public class PlcMainController : MonoBehaviour
 
     public void ClearManualDisplay()
     {
+        if (manualSelectedShelfText != null)
+        {
+            manualSelectedShelfText.text = string.Empty;
+        }
+
         if (manualSelectedSlotText != null)
         {
             manualSelectedSlotText.text = string.Empty;
@@ -478,8 +558,8 @@ public class PlcMainController : MonoBehaviour
     public void TriggerHome()
     {
         if (plcManager == null || !plcManager.IsConnected) return;
-        plcManager.PulseMBit(Addresses.M_Home, pulseDuration);
-        Debug.Log("[PlcMainController] Pulsed Home (M6).");
+        plcManager.WriteMBit(Addresses.M_Home, true);
+        Debug.Log("[PlcMainController] Set Home (M6) = ON.");
     }
 
     public void ToggleAutoManualMode()
@@ -554,18 +634,35 @@ public class PlcMainController : MonoBehaviour
 
     public void SelectSlotByIndex(int zeroBasedSlotIndex)
     {
+        SelectShelfAndSlotByIndex(_selectedShelfId, zeroBasedSlotIndex);
+    }
+
+    public void SelectShelfAndSlotByIndex(int shelfId, int zeroBasedSlotIndex)
+    {
+        Debug.Log($"[PlcMainController] Selecting Shelf ID: {shelfId}, Slot Index: {zeroBasedSlotIndex}");
+        if (shelfId >= 0)
+        {
+            _selectedShelfId = shelfId;
+        }
+
         SelectSlotNumber(zeroBasedSlotIndex + slotIndexToPlcSlotOffset);
     }
 
     public void SelectSlotNumber(int plcSlotNumber)
     {
         _selectedSlotNumber = Mathf.Clamp(plcSlotNumber, 1, 9);
-        RefreshManualSlotLabel(_selectedSlotNumber);
+        RefreshManualSlotLabel(_selectedShelfId, _selectedSlotNumber);
         OnSelectedSlotChanged?.Invoke(_selectedSlotNumber);
+        OnSelectedShelfAndSlotChanged?.Invoke(_selectedShelfId, _selectedSlotNumber);
     }
 
-    private void RefreshManualSlotLabel(int slotNumber)
+    private void RefreshManualSlotLabel(int shelfId, int slotNumber)
     {
+        if (manualSelectedShelfText != null)
+        {
+            manualSelectedShelfText.text = string.Format(manualShelfFormat, shelfId);
+        }
+
         if (manualSelectedSlotText != null)
         {
             manualSelectedSlotText.text = string.Format(manualSlotFormat, slotNumber);
@@ -575,16 +672,18 @@ public class PlcMainController : MonoBehaviour
     public void QueueAutoImport() => EnqueueAutoFromInputs(isImport: true);
     public void QueueAutoExport() => EnqueueAutoFromInputs(isImport: false);
 
-    public void QueueManualSlotImport(int? overrideSlot = null)
+    public void QueueManualSlotImport(int? overrideSlot = null, int? overrideShelfId = null)
     {
+        int shelfId = overrideShelfId.HasValue ? Mathf.Max(0, overrideShelfId.Value) : _selectedShelfId;
         int slot = overrideSlot.HasValue ? Mathf.Clamp(overrideSlot.Value, 1, 9) : _selectedSlotNumber;
-        EnqueueImport(manualSlot: slot);
+        EnqueueImport(manualSlot: slot, manualShelfId: shelfId);
     }
 
-    public void QueueManualSlotExport(int? overrideSlot = null)
+    public void QueueManualSlotExport(int? overrideSlot = null, int? overrideShelfId = null)
     {
+        int shelfId = overrideShelfId.HasValue ? Mathf.Max(0, overrideShelfId.Value) : _selectedShelfId;
         int slot = overrideSlot.HasValue ? Mathf.Clamp(overrideSlot.Value, 1, 9) : _selectedSlotNumber;
-        EnqueueExport(manualSlot: slot);
+        EnqueueExport(manualSlot: slot, manualShelfId: shelfId);
     }
 
     public void EnqueueAutoFromInputs(bool isImport)
@@ -624,6 +723,7 @@ public class PlcMainController : MonoBehaviour
             sourceMode = QueueSourceMode.Auto,
             productId = productId,
             quantity = quantity,
+            manualShelfId = 0,
             manualSlotNumber = 0
         });
 
@@ -631,19 +731,19 @@ public class PlcMainController : MonoBehaviour
         EnsureQueueLoopRunning();
     }
 
-    public void EnqueueImport(string productId = "", int manualSlot = 0, int quantity = 1)
+    public void EnqueueImport(string productId = "", int manualSlot = 0, int quantity = 1, int manualShelfId = 0)
     {
         bool useManual = manualSlot >= 1 && manualSlot <= 9;
-        EnqueueImportOrExport(true, productId, useManual ? manualSlot : 0, quantity);
+        EnqueueImportOrExport(true, productId, useManual ? manualSlot : 0, quantity, useManual ? manualShelfId : 0);
     }
 
-    public void EnqueueExport(string productId = "", int manualSlot = 0, int quantity = 1)
+    public void EnqueueExport(string productId = "", int manualSlot = 0, int quantity = 1, int manualShelfId = 0)
     {
         bool useManual = manualSlot >= 1 && manualSlot <= 9;
-        EnqueueImportOrExport(false, productId, useManual ? manualSlot : 0, quantity);
+        EnqueueImportOrExport(false, productId, useManual ? manualSlot : 0, quantity, useManual ? manualShelfId : 0);
     }
 
-    private void EnqueueImportOrExport(bool isImport, string productId, int manualSlot, int quantity = 1)
+    private void EnqueueImportOrExport(bool isImport, string productId, int manualSlot, int quantity = 1, int manualShelfId = 0)
     {
         bool useManual = manualSlot >= 1 && manualSlot <= 9;
         EnqueueTask(new QueueTask
@@ -653,6 +753,7 @@ public class PlcMainController : MonoBehaviour
             sourceMode = useManual ? QueueSourceMode.ManualSlot : QueueSourceMode.Auto,
             productId = productId ?? string.Empty,
             quantity = Mathf.Max(1, quantity),
+            manualShelfId = useManual ? Mathf.Max(0, manualShelfId) : 0,
             manualSlotNumber = useManual ? manualSlot : 0
         });
         EnsureQueueLoopRunning();
@@ -844,7 +945,7 @@ public class PlcMainController : MonoBehaviour
         {
             int clampedSlot = Mathf.Clamp(task.manualSlotNumber, 1, 9);
             SetManualMode(true);
-            SelectSlotNumber(clampedSlot);
+            SelectShelfAndSlotByIndex(task.manualShelfId, clampedSlot - slotIndexToPlcSlotOffset);
             plcManager.WriteDeviceRegister(Addresses.D_SelectedSlot, clampedSlot);
             string bit = isImport ? Addresses.M_Import : Addresses.M_Export;
             plcManager.PulseMBit(bit, pulseDuration);
@@ -960,7 +1061,7 @@ public class PlcMainController : MonoBehaviour
         string targetDesc;
         if (task.sourceMode == QueueSourceMode.ManualSlot)
         {
-            targetDesc = $"{qty} slot {task.manualSlotNumber}";
+            targetDesc = $"{qty} shelf {task.manualShelfId} slot {task.manualSlotNumber}";
         }
         else
         {

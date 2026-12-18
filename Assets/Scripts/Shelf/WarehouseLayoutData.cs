@@ -45,7 +45,7 @@ public class StockSlot
 {
     public int slotIndex;
     public List<StorageItem> products = new List<StorageItem>(MAX_CAPACITY);
-    public const int MAX_CAPACITY = 2;
+    public const int MAX_CAPACITY = 1;
 
     public bool IsEmpty => products.Count == 0;
     public bool IsFull => products.Count >= MAX_CAPACITY;

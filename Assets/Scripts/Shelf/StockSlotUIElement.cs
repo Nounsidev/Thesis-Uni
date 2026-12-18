@@ -1,54 +1,124 @@
+using System;
 using SmartWarehouse.Inventory;
-using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
 public class StockSlotUIElement : MonoBehaviour
 {
+    [Header("UI References")]
+    [SerializeField] private Button slotButton;
     [SerializeField] private Image productIcon;
     [SerializeField] private TextMeshProUGUI quantityText;
 
-    private StockSlot currentSlotData;
+    public event Action<int, int, StockSlot> OnSlotSelected;
 
-    public void Render(StockSlot slot)
+    private StockSlot _currentSlotData;
+    private int _shelfId = -1;
+    private int _slotIndex = -1;
+
+    public StockSlot CurrentSlotData => _currentSlotData;
+    public int ShelfId => _shelfId;
+    public int SlotIndex => _slotIndex;
+
+    private void Awake()
     {
-        currentSlotData = slot;
-
-        if (slot.IsEmpty)
+        if (slotButton == null)
         {
-            if (productIcon != null) productIcon.gameObject.SetActive(false);
-            quantityText.text = "EMPTY";
+            slotButton = GetComponent<Button>();
         }
-        else
-        {
-            // For multi-product slots, we can display the icon of the first item (or handle dual icons)
-            string firstProductId = slot.products[0].itemId;
-            ProductBase product = new();
-            //ProductBase product = ProductCatalogContainer.Instance.GetProductById(firstProductId);
 
-            if (product != null && productIcon != null)
+        if (slotButton != null)
+        {
+            slotButton.onClick.AddListener(OnSlotClicked);
+        }
+    }
+
+    private void OnDestroy()
+    {
+        if (slotButton != null)
+        {
+            slotButton.onClick.RemoveListener(OnSlotClicked);
+        }
+    }
+
+    public void SetSlotCoordinates(int shelfId, int slotIndex)
+    {
+        _shelfId = shelfId;
+        _slotIndex = slotIndex;
+    }
+
+    public void Render(StockSlot slot, int shelfId = -1, int slotIndex = -1)
+    {
+        if (shelfId >= 0)
+        {
+            _shelfId = shelfId;
+        }
+
+        if (slotIndex >= 0)
+        {
+            _slotIndex = slotIndex;
+        }
+
+        _currentSlotData = slot;
+
+        if (slot == null || slot.IsEmpty || slot.products == null)
+        {
+            if (productIcon != null)
             {
-                //productIcon.sprite = product.;
-                productIcon.gameObject.SetActive(true);
+                productIcon.gameObject.SetActive(false);
             }
 
             if (quantityText != null)
             {
-                // Shows total items in this slot (up to 2)
-                quantityText.text = $"x{slot.products.Count}";
+                quantityText.text = "EMPTY";
+            }
+            return;
+        }
+
+        int nonNullCount = 0;
+        string firstProductId = null;
+
+        for (int i = 0; i < slot.products.Count; i++)
+        {
+            StorageItem item = slot.products[i];
+            if (item == null) continue;
+
+            nonNullCount++;
+            if (string.IsNullOrWhiteSpace(firstProductId) && !string.IsNullOrWhiteSpace(item.itemId))
+            {
+                firstProductId = item.itemId;
+            }
+        }
+
+        if (nonNullCount == 0)
+        {
+            if (productIcon != null)
+            {
+                productIcon.gameObject.SetActive(false);
             }
 
+            if (quantityText != null)
+            {
+                quantityText.text = "EMPTY";
+            }
+            return;
+        }
+
+        if (productIcon != null)
+        {
+            bool hasProductId = !string.IsNullOrWhiteSpace(firstProductId);
+            productIcon.gameObject.SetActive(hasProductId);
+        }
+
+        if (quantityText != null)
+        {
+            quantityText.text = $"x{nonNullCount}";
         }
     }
 
-    /*public void OnSlotClicked()
+    public void OnSlotClicked()
     {
-        if (currentSlotData != null && !currentSlotData.IsEmpty)
-        {
-            // Clicking slot removes the last added item from this slot
-            string targetId = currentSlotData.products[currentSlotData.products.Count - 1].itemId;
-            WarehouseManager.Instance.RemoveFromWarehouse(targetId, 1);
-        }
-    }*/
+        OnSlotSelected?.Invoke(_shelfId, _slotIndex, _currentSlotData);
+    }
 }

@@ -4082,7 +4082,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::LogUi
   logPanel: {fileID: 834248626}
   logTextDisplay: {fileID: 294684271}
-  maxLogLines: 20
+  maxLogLines: 300
   toggleKey: 286
 --- !u!1 &330585543
 GameObject:
@@ -4669,7 +4669,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: UnityEngine.UI::UnityEngine.UI.AspectRatioFitter
   m_AspectMode: 0
-  m_AspectRatio: 1.8266093
+  m_AspectRatio: 1.827673
 --- !u!114 &348702469
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -13649,6 +13649,7 @@ GameObject:
   m_Component:
   - component: {fileID: 996612675}
   - component: {fileID: 996612676}
+  - component: {fileID: 996612677}
   m_Layer: 5
   m_Name: CATALOG
   m_TagString: Untagged
@@ -13703,6 +13704,23 @@ MonoBehaviour:
   sortDropdown: {fileID: 1903474727}
   totalProductDisplay: {fileID: 1433106482}
   contentRectTransform: {fileID: 1203505358}
+--- !u!114 &996612677
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 996612674}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8847f590e4f3389469066fe905547041, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::CatalogCloudIconExporter
+  exportRootFolder: D:\THESIS EXPORT
+  exportManifestOnEnable: 1
+  copyLocalIconsIfPresent: 1
+  cloudIconBaseUrl: 
+  localSearchFolders: []
 --- !u!1 &1001473639
 GameObject:
   m_ObjectHideFlags: 0
@@ -18139,7 +18157,7 @@ RectTransform:
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0, y: 0}
   m_AnchorMax: {x: 1, y: 1}
-  m_AnchoredPosition: {x: 733, y: -23}
+  m_AnchoredPosition: {x: 733, y: -22.99997}
   m_SizeDelta: {x: 174.80792, y: 0}
   m_Pivot: {x: 0.5, y: 0.5}
 --- !u!114 &1329014948
@@ -22825,7 +22843,7 @@ RectTransform:
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0, y: 0}
   m_AnchorMax: {x: 1, y: 1}
-  m_AnchoredPosition: {x: 1270, y: -23}
+  m_AnchoredPosition: {x: 1270, y: -22.99997}
   m_SizeDelta: {x: 174.80792, y: 0}
   m_Pivot: {x: 0.5, y: 0.5}
 --- !u!114 &1639198491
@@ -28354,7 +28372,7 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 2022623279}
-  m_Enabled: 0
+  m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: aa8ac352078e7f64a84d6f1f8a4d4081, type: 3}
   m_Name: 
@@ -28465,7 +28483,7 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 2022623279}
-  m_Enabled: 0
+  m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 3b4257fee69e1ab4d82e88f4c05d0895, type: 3}
   m_Name: 
@@ -28491,7 +28509,7 @@ MonoBehaviour:
   model2Preview: {fileID: 1639198491}
   model2InputRes: 240
   model2OutputRes: 480
-  isAutoScan: 0
+  isAutoScan: 1
   scanInterval: 0.1
   scanButton: {fileID: 1491478048}
   initButton: {fileID: 1513206426}

@@ -13,8 +13,8 @@ public static class ItemReader
         if (parts.Length < 2) return null;
          
         string productID = parts[0];   
-        string expiryRaw = parts[1];    // "261015" (YYMMDD)
-        string timestamp = DateTime.Now.ToString("dd-MM-yyyy HH:mm:ss");
+        string expiryRaw = parts[1];
+        string timestamp = DateTime.Now.ToString("dd-MM-yyyy");
 
 
         return new StorageItem

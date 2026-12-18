@@ -532,11 +532,11 @@ public class QrCodeScanner : MonoBehaviour
             if (resultText != null && result.Text != resultText.text)
             {
                 resultText.text = result.Text;
-                StorageItem scannedItem = ItemReader.ParseItemCode(result.Text);
-                TransactionManager.Instance?.RecordTransaction(scannedItem, TransactionActionType.IN);
+               // StorageItem scannedItem = ItemReader.ParseItemCode(result.Text);
+               // TransactionManager.Instance?.RecordTransaction(scannedItem, TransactionActionType.IN);
                 LogManager.Instance?.LogEvent(LogCategory.QRScanner_Event, $"Scanned QR Code: {result.Text}");
 
-                productSorting?.SortItem(scannedItem);
+                // productSorting?.SortItem(scannedItem);
             }
         }
         else

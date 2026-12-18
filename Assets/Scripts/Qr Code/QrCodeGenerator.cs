@@ -78,7 +78,7 @@ public class QrCodeGenerator : MonoBehaviour
 
         
         byte[] bytes = texture.EncodeToPNG();
-        string savePath = Path.Combine(ProjectPath.GetPath(), "ExportedQRCode.png");
+        string savePath = Path.Combine(ProjectPath.GetPath(), $"{inputField.text}.png");
         File.WriteAllBytes(savePath, bytes);
     }
 }

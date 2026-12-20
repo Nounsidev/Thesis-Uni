@@ -1,12 +1,14 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
-
 public class ActiveLayout : WarehouseLayoutBase
 {
+    public static event Action OnStockChanged;
+
     [Header("Reference")]
-    [SerializeField] WarehouseManager warehouseEditor;
+    [SerializeField] private WarehouseManager warehouseEditor;
 
     private void Start()
     {
@@ -16,7 +18,8 @@ public class ActiveLayout : WarehouseLayoutBase
     public void SetActiveLayout(WarehouseLayoutData data)
     {
         currentWarehouseData = data;
-    }    
+        NotifyStockChanged();
+    }
 
     public WarehouseLayoutData GetWarehouseData()
     {
@@ -47,25 +50,49 @@ public class ActiveLayout : WarehouseLayoutBase
 
         RefreshAllUI();
         SaveNewChange();
+        NotifyStockChanged();
     }
 
     public void RemoveFromWarehouse(StorageItem product, int shelfId, int slotId)
     {
-        StockSlot slot = currentWarehouseData.customShelves[shelfId].slots[slotId];
+        if (currentWarehouseData?.customShelves == null)
+            return;
+        if (shelfId < 0 || shelfId >= currentWarehouseData.customShelves.Count)
+            return;
+
+        CustomShelfData shelf = currentWarehouseData.customShelves[shelfId];
+        if (shelf?.slots == null)
+            return;
+        if (slotId < 0 || slotId >= shelf.slots.Count)
+            return;
+
+        StockSlot slot = shelf.slots[slotId];
+        if (slot?.products == null)
+            return;
 
         int id = slot.products.IndexOf(product);
-        slot.products[id] = null;
+        if (id >= 0)
+            slot.products[id] = null;
 
         RefreshAllUI();
-
         SaveNewChange();
+        NotifyStockChanged();
     }
 
     private async void SaveNewChange()
     {
-        LoadingIcon.Instance.Show();
-        await CloudDataManager.SaveWarehouseLayoutData(currentWarehouseData);
-        LoadingIcon.Instance.Hide();
+        if (LoadingIcon.Instance != null)
+            LoadingIcon.Instance.Show();
+
+        try
+        {
+            await CloudDataManager.SaveWarehouseLayoutData(currentWarehouseData);
+        }
+        finally
+        {
+            if (LoadingIcon.Instance != null)
+                LoadingIcon.Instance.Hide();
+        }
     }
 
     protected override Vector2 RebuildWarehouseUI(bool isEdit = false)
@@ -86,8 +113,15 @@ public class ActiveLayout : WarehouseLayoutBase
     public void LoadStorageData(WarehouseLayoutData layoutData)
     {
         currentWarehouseData = layoutData;
-        warehouseEditor.LoadLayoutData(layoutData);
+        if (warehouseEditor != null)
+            warehouseEditor.LoadLayoutData(layoutData);
 
         RebuildWarehouseUI();
+        NotifyStockChanged();
+    }
+
+    private static void NotifyStockChanged()
+    {
+        OnStockChanged?.Invoke();
     }
 }

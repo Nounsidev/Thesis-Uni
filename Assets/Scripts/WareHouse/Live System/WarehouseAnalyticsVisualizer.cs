@@ -13,29 +13,31 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
     [SerializeField] private ActiveLayout activeLayout;
 
     [Header("Summary Text Displays (Optional)")]
-    [SerializeField] private TMP_Text totalOccupancyText;
-    [SerializeField] private TMP_Text totalItemsText;
+    [SerializeField] private TMP_Text occupancyText;
     [SerializeField] private TMP_Text expirySummaryText;
-    [SerializeField] private TMP_Text lastUpdatedText;
 
-    [Header("Chart 1: Shelf Occupancy (Horizontal Stacked Bars)")]
-    [SerializeField] private RectTransform occupancyContainer;
-    [SerializeField] private GameObject occupancyRowPrefab; // Expects Image bars named "Occupied", "Empty", "Null"
-
-    [Header("Chart 2: Product-Type Share (Occupied Slots Only)")]
-    [SerializeField] private RectTransform productShareContainer;
+    [Header("Shared Pie Prefab")]
     [SerializeField] private GameObject pieSlicePrefab; // Image with Type = Filled, Fill Method = Radial360
-    [SerializeField] private RectTransform productLegendContainer;
     [SerializeField] private GameObject legendEntryPrefab;
 
-    [Header("Chart 3: Expiry Status (Per-SKU Thresholds)")]
-    [SerializeField] private RectTransform expiryBarsContainer;
-    [SerializeField] private GameObject expiryBarPrefab;
+    [Header("Chart 1: Total Occupancy (Pie Chart)")]
+    [SerializeField] private RectTransform occupancyPieContainer;
+
+    [Header("Chart 2: Product-Type Share (Pie Chart, Occupied Slots Only)")]
+    [SerializeField] private RectTransform productShareContainer;
+    [SerializeField] private RectTransform productLegendContainer;
+
+    [Header("Chart 3: Expiry Status (Pie Chart, Per-SKU Thresholds)")]
+    [SerializeField] private RectTransform expiryPieContainer;
 
     [Header("Palette")]
     [SerializeField] private Color occupiedColor = new Color(0.20f, 0.62f, 0.86f);
     [SerializeField] private Color emptyColor = new Color(0.82f, 0.84f, 0.88f);
-    [SerializeField] private Color nullTombstoneColor = new Color(0.92f, 0.55f, 0.20f);
+    [SerializeField] private Color expiredColor = new Color(0.86f, 0.24f, 0.28f);
+    [SerializeField] private Color expiringSoonColor = new Color(0.95f, 0.65f, 0.16f);
+    [SerializeField] private Color healthyColor = new Color(0.18f, 0.72f, 0.54f);
+    [SerializeField] private Color invalidDateColor = new Color(0.55f, 0.58f, 0.64f);
+    [SerializeField] private Color unmappedSkuColor = new Color(0.58f, 0.44f, 0.86f);
     [SerializeField]
     private Color[] skuPalette =
     {
@@ -47,18 +49,15 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
         new Color(0.35f, 0.76f, 0.82f),
     };
 
-    private struct ShelfMetrics
-    {
-        public int shelfId;
-        public int occupied;
-        public int empty;
-        public int nullTombstones;
-        public int capacity;
-    }
-
     private void OnEnable()
     {
+        ActiveLayout.OnStockChanged += RefreshAllCharts;
         RefreshAllCharts();
+    }
+
+    private void OnDisable()
+    {
+        ActiveLayout.OnStockChanged -= RefreshAllCharts;
     }
 
     public void RefreshAllCharts()
@@ -77,18 +76,16 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
 
         if (shelves == null || shelves.Count == 0)
         {
-            ClearChildren(occupancyContainer);
-            ClearChildren(productShareContainer);
-            ClearChildren(productLegendContainer);
-            ClearChildren(expiryBarsContainer);
-            UpdateSummaryText(0, 0, 0, expiryBuckets);
+            ClearAllCharts();
+            UpdateSummaryText(0, 0, expiryBuckets);
             return;
         }
 
         Dictionary<string, int> thresholds = BuildThresholdMapFromRegistry();
         Dictionary<string, int> skuCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
-        List<ShelfMetrics> shelfMetrics = new List<ShelfMetrics>(shelves.Count);
+        int totalOccupied = 0;
+        int totalCapacity = 0;
         DateTime today = DateTime.Today;
 
         foreach (CustomShelfData shelf in shelves)
@@ -97,20 +94,16 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
 
             List<StockSlot> slots = shelf.slots ?? new List<StockSlot>();
             int capacity = Math.Max(slots.Count, Math.Max(0, shelf.rowCount) * Math.Max(0, shelf.columnCount));
-
-            int occ = 0;
-            int nullCount = 0;
+            totalCapacity += capacity;
 
             foreach (StockSlot slot in slots)
             {
                 if (slot?.products == null || slot.products.Count == 0) continue;
 
-                bool hasNonNull = false;
                 foreach (StorageItem item in slot.products)
                 {
                     if (item == null) continue;
-                    hasNonNull = true;
-                    occ++;
+                    totalOccupied++;
 
                     string sku = string.IsNullOrWhiteSpace(item.itemId) ? "UNKNOWN" : item.itemId.Trim();
                     skuCounts[sku] = skuCounts.TryGetValue(sku, out int c) ? c + 1 : 1;
@@ -121,47 +114,34 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
 
                     expiryBuckets[bucket] = expiryBuckets.TryGetValue(bucket, out int eb) ? eb + 1 : 1;
                 }
-
-                if (!hasNonNull)
-                    nullCount++;
             }
-
-            int empty = Math.Max(capacity - occ - nullCount, 0);
-            shelfMetrics.Add(new ShelfMetrics
-            {
-                shelfId = shelf.shelfId,
-                occupied = occ,
-                empty = empty,
-                nullTombstones = nullCount,
-                capacity = capacity
-            });
         }
 
-        BuildOccupancyChart(shelfMetrics);
-        BuildProductSharePie(skuCounts);
-        BuildExpiryChart(expiryBuckets);
+        int totalEmpty = Math.Max(totalCapacity - totalOccupied, 0);
 
-        int totalOccupied = shelfMetrics.Sum(m => m.occupied);
-        int totalCapacity = shelfMetrics.Sum(m => m.capacity);
-        int totalItems = skuCounts.Values.Sum();
-        UpdateSummaryText(totalOccupied, totalCapacity, totalItems, expiryBuckets);
+        BuildOccupancyPie(totalOccupied, totalEmpty);
+        BuildProductSharePie(skuCounts);
+        BuildExpiryPie(expiryBuckets);
+        UpdateSummaryText(totalOccupied, totalCapacity, expiryBuckets);
     }
 
-    private void UpdateSummaryText(int totalOccupied, int totalCapacity, int totalItems, Dictionary<string, int> buckets)
+    private void ClearAllCharts()
+    {
+        ClearChildren(occupancyPieContainer);
+        ClearChildren(productShareContainer);
+        ClearChildren(productLegendContainer);
+        ClearChildren(expiryPieContainer);
+    }
+
+    private void UpdateSummaryText(int totalOccupied, int totalCapacity, Dictionary<string, int> buckets)
     {
         float occRate = totalCapacity > 0 ? (float)totalOccupied / totalCapacity * 100f : 0f;
 
-        if (totalOccupancyText != null)
-            totalOccupancyText.text = $"Occupancy: {totalOccupied}/{totalCapacity} ({occRate:0.0}%)";
-
-        if (totalItemsText != null)
-            totalItemsText.text = $"Stored Items: {totalItems}";
+        if (occupancyText != null)
+            occupancyText.text = $"Occupancy: {totalOccupied}/{totalCapacity} ({occRate:0.0}%)";
 
         if (expirySummaryText != null)
             expirySummaryText.text = $"Expired: {buckets["Expired"]} | Soon: {buckets["Expiring Soon"]} | Healthy: {buckets["Healthy"]}";
-
-        if (lastUpdatedText != null)
-            lastUpdatedText.text = $"Updated: {DateTime.Now:HH:mm:ss}";
     }
 
     private Dictionary<string, int> BuildThresholdMapFromRegistry()
@@ -181,7 +161,6 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
             if (!string.IsNullOrWhiteSpace(product.productName))
                 map[product.productName.Trim()] = warnDays;
 
-            // customCode is authoritative if both exist
             if (!string.IsNullOrWhiteSpace(product.customCode))
                 map[product.customCode.Trim()] = warnDays;
         }
@@ -207,22 +186,21 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
         return "Healthy";
     }
 
-    private void BuildOccupancyChart(List<ShelfMetrics> metrics)
+    private void BuildOccupancyPie(int occupied, int empty)
     {
-        ClearChildren(occupancyContainer);
-        if (occupancyContainer == null || occupancyRowPrefab == null) return;
+        ClearChildren(occupancyPieContainer);
+        if (occupancyPieContainer == null || pieSlicePrefab == null) return;
 
-        int maxCap = Math.Max(1, metrics.Max(m => m.capacity));
+        int total = occupied + empty;
+        if (total <= 0) return;
 
-        foreach (ShelfMetrics m in metrics)
+        var slices = new List<(string label, int count, Color color)>
         {
-            GameObject row = Instantiate(occupancyRowPrefab, occupancyContainer);
-            SetBarWidth(row.transform.Find("Occupied"), m.occupied, maxCap, occupiedColor);
-            SetBarWidth(row.transform.Find("Empty"), m.empty, maxCap, emptyColor);
-            SetBarWidth(row.transform.Find("Null"), m.nullTombstones, maxCap, nullTombstoneColor);
+            ("Occupied", occupied, occupiedColor),
+            ("Empty", empty, emptyColor),
+        };
 
-            SetLabelText(row, $"S{m.shelfId}: {m.occupied}/{m.capacity} (null:{m.nullTombstones})");
-        }
+        RenderPieSlices(slices, total, occupancyPieContainer, null);
     }
 
     private void BuildProductSharePie(Dictionary<string, int> skuCounts)
@@ -234,15 +212,53 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
         int total = skuCounts.Values.Sum();
         if (total <= 0) return;
 
-        float angle = 0f;
+        var slices = new List<(string label, int count, Color color)>();
         int index = 0;
 
         foreach (var kvp in skuCounts.OrderByDescending(k => k.Value))
         {
-            float share = (float)kvp.Value / total;
-            Color color = skuPalette[index % skuPalette.Length];
+            slices.Add((kvp.Key, kvp.Value, skuPalette[index % skuPalette.Length]));
+            index++;
+        }
 
-            GameObject sliceObj = Instantiate(pieSlicePrefab, productShareContainer);
+        RenderPieSlices(slices, total, productShareContainer, productLegendContainer);
+    }
+
+    private void BuildExpiryPie(Dictionary<string, int> buckets)
+    {
+        ClearChildren(expiryPieContainer);
+        if (expiryPieContainer == null || pieSlicePrefab == null) return;
+
+        int total = buckets.Values.Sum();
+        if (total <= 0) return;
+
+        var slices = new List<(string label, int count, Color color)>
+        {
+            ("Expired", buckets.TryGetValue("Expired", out int exp) ? exp : 0, expiredColor),
+            ("Expiring Soon", buckets.TryGetValue("Expiring Soon", out int soon) ? soon : 0, expiringSoonColor),
+            ("Healthy", buckets.TryGetValue("Healthy", out int ok) ? ok : 0, healthyColor),
+            ("Missing/Invalid", buckets.TryGetValue("Missing/Invalid", out int inv) ? inv : 0, invalidDateColor),
+            ("Unmapped SKU", buckets.TryGetValue("Unmapped SKU", out int unm) ? unm : 0, unmappedSkuColor),
+        };
+
+        RenderPieSlices(slices, total, expiryPieContainer, null);
+    }
+
+    private void RenderPieSlices(
+        List<(string label, int count, Color color)> slices,
+        int total,
+        RectTransform pieContainer,
+        RectTransform legendContainer)
+    {
+        float angle = 0f;
+
+        foreach (var slice in slices)
+        {
+            if (slice.count <= 0) continue;
+
+            float share = (float)slice.count / total;
+
+            GameObject sliceObj = Instantiate(pieSlicePrefab, pieContainer);
             Image img = sliceObj.GetComponent<Image>();
             if (img != null)
             {
@@ -251,7 +267,7 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
                 img.fillOrigin = (int)Image.Origin360.Top;
                 img.fillClockwise = true;
                 img.fillAmount = share;
-                img.color = color;
+                img.color = slice.color;
             }
 
             RectTransform sliceRt = sliceObj.GetComponent<RectTransform>();
@@ -260,36 +276,13 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
 
             angle += share * 360f;
 
-            if (productLegendContainer != null && legendEntryPrefab != null)
+            if (legendContainer != null && legendEntryPrefab != null)
             {
-                GameObject entry = Instantiate(legendEntryPrefab, productLegendContainer);
+                GameObject entry = Instantiate(legendEntryPrefab, legendContainer);
                 Image swatch = entry.GetComponentInChildren<Image>();
-                if (swatch != null) swatch.color = color;
-                SetLabelText(entry, $"{kvp.Key}: {kvp.Value} ({share * 100f:0.0}%)");
+                if (swatch != null) swatch.color = slice.color;
+                SetLabelText(entry, $"{slice.label}: {slice.count} ({share * 100f:0.0}%)");
             }
-
-            index++;
-        }
-    }
-
-    private void BuildExpiryChart(Dictionary<string, int> buckets)
-    {
-        ClearChildren(expiryBarsContainer);
-        if (expiryBarsContainer == null || expiryBarPrefab == null) return;
-
-        int maxVal = Math.Max(1, buckets.Values.Max());
-
-        foreach (var kvp in buckets)
-        {
-            GameObject barObj = Instantiate(expiryBarPrefab, expiryBarsContainer);
-            RectTransform rt = barObj.GetComponent<RectTransform>();
-            if (rt != null)
-            {
-                float ratio = (float)kvp.Value / maxVal;
-                rt.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Max(4f, ratio * 160f));
-            }
-
-            SetLabelText(barObj, $"{kvp.Key}\n{kvp.Value}");
         }
     }
 
@@ -307,23 +300,6 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
         Text legacy = target.GetComponentInChildren<Text>();
         if (legacy != null)
             legacy.text = value;
-    }
-
-    private static void SetBarWidth(Transform bar, int value, int maxCap, Color color)
-    {
-        if (bar == null) return;
-        Image img = bar.GetComponent<Image>();
-        if (img != null) img.color = color;
-
-        RectTransform rt = bar.GetComponent<RectTransform>();
-        if (rt != null)
-        {
-            float ratio = (float)value / Math.Max(1, maxCap);
-            rt.anchorMin = new Vector2(0f, 0f);
-            rt.anchorMax = new Vector2(ratio, 1f);
-            rt.offsetMin = Vector2.zero;
-            rt.offsetMax = Vector2.zero;
-        }
     }
 
     private static void ClearChildren(RectTransform container)

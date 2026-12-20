@@ -530,7 +530,7 @@ public class PlcMainController : MonoBehaviour
 
         ClearWarning();
         _isMasterStopped = false;
-        plcManager.WriteMBit(Addresses.M_StopProcess, false);
+        //plcManager.WriteMBit(Addresses.M_StopProcess, false);
         ApplyModeBitsToPlc(_isManualMode);
         plcManager.PulseMBit(Addresses.M_Start, pulseDuration);
 

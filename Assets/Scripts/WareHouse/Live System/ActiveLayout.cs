@@ -1,5 +1,6 @@
-using UnityEngine.UI;
+using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.UI;
 
 
 public class ActiveLayout : WarehouseLayoutBase
@@ -25,14 +26,26 @@ public class ActiveLayout : WarehouseLayoutBase
     // --- AUTO-STACKING STOCK LOGIC ---
     public void AddToWarehouse(StorageItem product, int shelfId, int slotId)
     {
-        StockSlot slot = currentWarehouseData.customShelves[shelfId].slots[slotId];
+        if (product == null || currentWarehouseData?.customShelves == null)
+            return;
 
-        if(slot.IsEmpty)
+        CustomShelfData shelf = currentWarehouseData.customShelves
+            .Find(s => s != null && s.shelfId == shelfId);
+        if (shelf?.slots == null)
+            return;
+
+        StockSlot slot = shelf.slots.Find(s => s != null && s.slotIndex == slotId);
+        if (slot == null)
+            return;
+
+        slot.products ??= new List<StorageItem>(StockSlot.MAX_CAPACITY);
+
+        if (slot.products.Count == 0)
+            slot.products.Add(product);
+        else
             slot.products[0] = product;
-        else slot.products[1] = product;
 
         RefreshAllUI();
-
         SaveNewChange();
     }
 

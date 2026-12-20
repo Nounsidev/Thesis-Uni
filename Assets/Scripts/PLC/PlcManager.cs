@@ -164,7 +164,7 @@ public class PlcManager : MonoBehaviour
         new BitWatch { label = "Run_M2", address = PlcAddresses.M_Run },
         new BitWatch { label = "Auto_M3", address = PlcAddresses.M_Auto },
         new BitWatch { label = "Manual_M4", address = PlcAddresses.M_Manual },
-        new BitWatch { label = "AutoManual_M5", address = PlcAddresses.M_AutoManual },
+        /*new BitWatch { label = "AutoManual_M5", address = PlcAddresses.M_AutoManual },
         new BitWatch { label = "Home_M6", address = PlcAddresses.M_Home },
         new BitWatch { label = "Jog_M9", address = PlcAddresses.M_Jog },
         new BitWatch { label = "JogCont_M10", address = PlcAddresses.M_JogContinuous_PLSV },
@@ -188,7 +188,7 @@ public class PlcManager : MonoBehaviour
         new BitWatch { label = "Mirror_M50", address = PlcAddresses.M_Mirror_50 },
         new BitWatch { label = "Mirror_M51", address = PlcAddresses.M_Mirror_51 },
         new BitWatch { label = "SafeImport_M52", address = PlcAddresses.M_SafeImport_52 },
-        new BitWatch { label = "Mirror_M53", address = PlcAddresses.M_Mirror_53 },
+        new BitWatch { label = "Mirror_M53", address = PlcAddresses.M_Mirror_53 },*/
     };
 
     [Header("Monitored D Registers (Motion / Steps)")]
@@ -491,7 +491,7 @@ public class PlcManager : MonoBehaviour
         {
             PollBitList(sensors, isSensor: true);
             PollBitList(monitoredMBits, isSensor: false);
-            PollRegisterList(monitoredRegisters);
+            //PollRegisterList(monitoredRegisters);
             OnPolledCycle?.Invoke();
             yield return pollWait;
         }
@@ -506,8 +506,6 @@ public class PlcManager : MonoBehaviour
         for (int i = 0; i < list.Count; i++)
         {
             BitWatch entry = list[i];
-            if (string.IsNullOrWhiteSpace(entry.address)) continue;
-
             if (TryReadBit(entry.address, out bool nextState) && nextState != entry.currentState)
             {
                 entry.currentState = nextState;

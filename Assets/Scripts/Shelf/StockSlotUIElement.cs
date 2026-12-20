@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using SmartWarehouse.Inventory;
 using TMPro;
 using UnityEngine;
@@ -10,6 +12,8 @@ public class StockSlotUIElement : MonoBehaviour
     [SerializeField] private Button slotButton;
     [SerializeField] private Image productIcon;
     [SerializeField] private TextMeshProUGUI quantityText;
+
+    private static readonly Dictionary<string, Sprite> IconCache = new Dictionary<string, Sprite>();
 
     public event Action<int, int, StockSlot> OnSlotSelected;
 
@@ -64,15 +68,7 @@ public class StockSlotUIElement : MonoBehaviour
 
         if (slot == null || slot.IsEmpty || slot.products == null)
         {
-            if (productIcon != null)
-            {
-                productIcon.gameObject.SetActive(false);
-            }
-
-            if (quantityText != null)
-            {
-                quantityText.text = "EMPTY";
-            }
+            SetEmptyState();
             return;
         }
 
@@ -87,34 +83,74 @@ public class StockSlotUIElement : MonoBehaviour
             nonNullCount++;
             if (string.IsNullOrWhiteSpace(firstProductId) && !string.IsNullOrWhiteSpace(item.itemId))
             {
-                firstProductId = item.itemId;
+                firstProductId = item.itemId.Trim().ToUpperInvariant();
             }
         }
 
         if (nonNullCount == 0)
         {
-            if (productIcon != null)
-            {
-                productIcon.gameObject.SetActive(false);
-            }
-
-            if (quantityText != null)
-            {
-                quantityText.text = "EMPTY";
-            }
+            SetEmptyState();
             return;
+        }
+
+        string code = !string.IsNullOrWhiteSpace(firstProductId) ? firstProductId : "UNKNOWN";
+
+        if (quantityText != null)
+        {
+            quantityText.text = code;
         }
 
         if (productIcon != null)
         {
-            bool hasProductId = !string.IsNullOrWhiteSpace(firstProductId);
-            productIcon.gameObject.SetActive(hasProductId);
+            Sprite sprite = GetCachedProductIcon(code);
+            productIcon.sprite = sprite;
+            productIcon.color = Color.white;
+            productIcon.gameObject.SetActive(sprite != null);
+        }
+    }
+
+    private void SetEmptyState()
+    {
+        if (productIcon != null)
+        {
+            productIcon.sprite = null;
+            productIcon.gameObject.SetActive(false);
         }
 
         if (quantityText != null)
         {
-            quantityText.text = $"x{nonNullCount}";
+            quantityText.text = "EMPTY";
         }
+    }
+
+    private static Sprite GetCachedProductIcon(string code)
+    {
+        if (string.IsNullOrWhiteSpace(code) || ProductRegistry.Instance == null)
+            return null;
+
+        string key = code.Trim().ToUpperInvariant();
+        if (IconCache.TryGetValue(key, out Sprite cached) && cached != null)
+            return cached;
+
+        ProductBase product = ProductRegistry.Instance.GetProduct(key);
+        if (product == null || string.IsNullOrWhiteSpace(product.iconFileName))
+            return null;
+
+        string iconPath = Path.Combine(Application.persistentDataPath, product.iconFileName);
+        if (!File.Exists(iconPath))
+            return null;
+
+        byte[] bytes = File.ReadAllBytes(iconPath);
+        Texture2D tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+        if (!tex.LoadImage(bytes))
+        {
+            Destroy(tex);
+            return null;
+        }
+
+        Sprite sprite = Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height), new Vector2(0.5f, 0.5f));
+        IconCache[key] = sprite;
+        return sprite;
     }
 
     public void OnSlotClicked()

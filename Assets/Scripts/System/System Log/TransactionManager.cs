@@ -17,7 +17,7 @@ namespace SmartWarehouse.Logging
     {
         public static TransactionManager Instance { get; private set; }
 
-        private TransactionHistoryContainer transactionContainer = new();
+        private TransactionHistoryContainer transactionContainer;
 
         private void Awake()
         {
@@ -31,6 +31,7 @@ namespace SmartWarehouse.Logging
                 Destroy(gameObject);
                 return;
             }
+            transactionContainer = new();
         }
 
         /// <summary>

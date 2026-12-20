@@ -512,45 +512,41 @@ public class AutoProcessQrScanner : MonoBehaviour
         if (!forceScan && (!IsSystemRunning() || !IsInAutoMode() || isProcessingPaused))
             return;
 
-        try
+
+        Color32[] framePixels = cameraTexture.GetPixels32();
+        int width = cameraTexture.width;
+        int height = cameraTexture.height;
+
+        if (framePixels == null || framePixels.Length == 0) return;
+
+        bool foundBorder = DetectQrBorderCropRect(framePixels, width, height);
+        if (!foundBorder && hasDetectedQrBox)
         {
-            Color32[] framePixels = cameraTexture.GetPixels32();
-            int width = cameraTexture.width;
-            int height = cameraTexture.height;
-
-            if (framePixels == null || framePixels.Length == 0) return;
-
-            bool foundBorder = DetectQrBorderCropRect(framePixels, width, height);
-            if (!foundBorder && hasDetectedQrBox)
-            {
-                ResetFallbackCropRect();
-            }
-
-            switch (scanMode)
-            {
-                case ScanMode.RawCamera:
-                    ProcessScanResult(barcodeReader.Decode(framePixels, width, height));
-                    break;
-
-                case ScanMode.Model1_ESPCN:
-                    if (worker1 != null) DecodeWithModel1();
-                    else ProcessScanResult(barcodeReader.Decode(framePixels, width, height));
-                    break;
-
-                case ScanMode.Model2_EDSR:
-                    if (worker2 != null) DecodeWithModel2();
-                    else ProcessScanResult(barcodeReader.Decode(framePixels, width, height));
-                    break;
-
-                case ScanMode.Both_Fallback:
-                    DecodeWithFallback();
-                    break;
-            }
+            ResetFallbackCropRect();
         }
-        catch (Exception e)
+
+        switch (scanMode)
         {
-            Debug.LogWarning($"QR Decoding Error: {e.Message}");
+            case ScanMode.RawCamera:
+                ProcessScanResult(barcodeReader.Decode(framePixels, width, height));
+                break;
+
+            case ScanMode.Model1_ESPCN:
+                if (worker1 != null) DecodeWithModel1();
+                else ProcessScanResult(barcodeReader.Decode(framePixels, width, height));
+                break;
+
+            case ScanMode.Model2_EDSR:
+                if (worker2 != null) DecodeWithModel2();
+                else ProcessScanResult(barcodeReader.Decode(framePixels, width, height));
+                break;
+
+            case ScanMode.Both_Fallback:
+                DecodeWithFallback();
+                break;
         }
+
+
     }
 
     private Result ProcessModelInference(
@@ -656,7 +652,7 @@ public class AutoProcessQrScanner : MonoBehaviour
     {
         if (result == null || string.IsNullOrWhiteSpace(result.Text))
         {
-            LogManager.Instance?.LogEvent(LogCategory.QRScanner_Error, $"No QR Code detected using mode: {scanMode}");
+            //Debug.Log($"No QR Code detected using mode: {scanMode}");
             return;
         }
 
@@ -676,7 +672,7 @@ public class AutoProcessQrScanner : MonoBehaviour
 
         StorageItem scannedItem = ItemReader.ParseItemCode(code);
         TransactionManager.Instance?.RecordTransaction(scannedItem, TransactionActionType.IN);
-        LogManager.Instance?.LogEvent(LogCategory.QRScanner_Event, $"Scanned QR Code: {code}");
+        LogManager.Instance.LogEvent(LogCategory.QRScanner_Event, $"Scanned QR Code: {code}");
         productSorting?.SortItem(scannedItem);
         OnProductQrScanned?.Invoke(code, scannedItem);
 

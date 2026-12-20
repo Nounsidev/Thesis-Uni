@@ -102,7 +102,7 @@ public class WarehouseLayoutBase : MonoBehaviour
     private void DynamicContainer(float lastSpawnY)
     {
         ChangeRectTransformSize(0f);
-        Debug.Log($"DynamicContainer: lastSpawnY = {lastSpawnY}, dirtyLimY = {dirtyLimY}, dirtyOffsetY = {dirtyOffsetY}");
+        //Debug.Log($"DynamicContainer: lastSpawnY = {lastSpawnY}, dirtyLimY = {dirtyLimY}, dirtyOffsetY = {dirtyOffsetY}");
 
         if (lastSpawnY > dirtyLimY)
         {
@@ -117,7 +117,7 @@ public class WarehouseLayoutBase : MonoBehaviour
 
     private void ChangeRectTransformSize(float offset)
     {
-        Debug.Log($"ChangeRectTransformSize: offset = {offset}");
+        //Debug.Log($"ChangeRectTransformSize: offset = {offset}");
         ResolveContentRectTransform();
         if (contentRectTransform == null) return;
 

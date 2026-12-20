@@ -51,13 +51,16 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
 
     private void OnEnable()
     {
-        ActiveLayout.OnStockChanged += RefreshAllCharts;
+        if (activeLayout != null)
+            activeLayout.OnStockChanged += RefreshAllCharts;
+
         RefreshAllCharts();
     }
 
     private void OnDisable()
     {
-        ActiveLayout.OnStockChanged -= RefreshAllCharts;
+        if (activeLayout != null)
+            activeLayout.OnStockChanged -= RefreshAllCharts;
     }
 
     public void RefreshAllCharts()

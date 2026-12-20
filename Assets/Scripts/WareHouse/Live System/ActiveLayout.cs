@@ -5,7 +5,7 @@ using UnityEngine.UI;
 
 public class ActiveLayout : WarehouseLayoutBase
 {
-    public static event Action OnStockChanged;
+    public event Action OnStockChanged;
 
     [Header("Reference")]
     [SerializeField] private WarehouseManager warehouseEditor;
@@ -120,7 +120,7 @@ public class ActiveLayout : WarehouseLayoutBase
         NotifyStockChanged();
     }
 
-    private static void NotifyStockChanged()
+    private void NotifyStockChanged()
     {
         OnStockChanged?.Invoke();
     }

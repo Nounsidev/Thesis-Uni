@@ -21,8 +21,9 @@ public class WarehouseManager : WarehouseLayoutBase
     private Button spawnedAddButtonInstance;
     private string defaultSaveFilePath;
 
-    private void Awake()
+    protected override void Awake()
     {
+        base.Awake();
         if (Instance == null) Instance = this;
         else { Destroy(gameObject); return; }
 

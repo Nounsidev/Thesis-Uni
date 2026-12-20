@@ -1,28 +1,34 @@
 using SmartWarehouse.Inventory;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using UnityEngine;
 
 public class LiveProductCatalog : ProductCatalogListManager
 {
     [SerializeField] private SpecificProductUI specificProductPrefab;
+    [SerializeField] private ActiveLayout activeLayout;
+
     public static LiveProductCatalog Instance { get; private set; }
-    ActiveLayout activeLayout;
-    Dictionary<string, List<PlacedItemInfo>> storageItems = new Dictionary<string, List<PlacedItemInfo>>();
-    private List<SpecificProductUI> productUIs = new List<SpecificProductUI>();
-    private List<string> expandUiList = new();
+
+    private readonly Dictionary<string, List<PlacedItemInfo>> storageItems = new Dictionary<string, List<PlacedItemInfo>>();
+    private readonly List<SpecificProductUI> productUIs = new List<SpecificProductUI>();
+    private readonly List<string> expandUiList = new();
 
     protected override void Awake()
     {
         base.Awake();
-        activeLayout = GetComponent<ActiveLayout>();
         Instance = this;
+        LoadProduct();
     }
 
     private void LoadProduct()
     {
+        if (activeLayout == null) return;
+
         var warehouseData = activeLayout.GetWarehouseData();
-      
+        if (warehouseData == null) return;
+
         RebuildProductCatalog(warehouseData);
         RefreshCatalogDisplay();
     }
@@ -30,61 +36,69 @@ public class LiveProductCatalog : ProductCatalogListManager
     private void RebuildProductCatalog(WarehouseLayoutData warehouseData)
     {
         storageItems.Clear();
-        var shelfs = warehouseData.customShelves;
-        for (int shelfId = 0; shelfId < shelfs.Count; shelfId++)
+        var shelves = warehouseData.customShelves;
+        if (shelves == null) return;
+
+        for (int shelfId = 0; shelfId < shelves.Count; shelfId++)
         {
-            var shelf = shelfs[shelfId];
-            for(int slotId = 0; slotId < shelf.slots.Count; slotId++)
+            var shelf = shelves[shelfId];
+            if (shelf?.slots == null) continue;
+
+            for (int slotId = 0; slotId < shelf.slots.Count; slotId++)
             {
                 var slot = shelf.slots[slotId];
-                for(int productId = 0; productId < slot.products.Count; productId++)
+                if (slot?.products == null) continue;
+
+                for (int productId = 0; productId < slot.products.Count; productId++)
                 {
                     StorageItem product = slot.products[productId];
+                    if (product == null || string.IsNullOrEmpty(product.itemId)) continue;
 
-                    if (product == null) continue;
+                    int cols = Math.Max(1, shelf.columnCount);
+                    int row = slotId / cols;
+                    int col = slotId % cols;
 
-                    int row = slotId / shelf.columnCount;
-                    int col = slotId % shelf.columnCount;
-
-                    if (!storageItems.ContainsKey(product.itemId))
+                    if (!storageItems.TryGetValue(product.itemId, out List<PlacedItemInfo> list))
                     {
-                        storageItems.Add(product.itemId, new List<PlacedItemInfo>());
+                        list = new List<PlacedItemInfo>();
+                        storageItems.Add(product.itemId, list);
                     }
 
-                    storageItems[product.itemId].Add(new PlacedItemInfo
+                    list.Add(new PlacedItemInfo
                     {
                         item = product,
                         shelfId = shelfId,
                         slotId = slotId,
                         row = row,
                         column = col
-                    });                 
+                    });
                 }
-
             }
         }
     }
 
-
     public override void RefreshCatalogDisplay()
     {
-        // 1. Clear old UI elements
+        // 1. Clear old UI elements (both rows and expanded sub-item cards)
         foreach (var row in activeRows)
         {
             if (row != null) Destroy(row.gameObject);
         }
         activeRows.Clear();
 
-        foreach (var product in productUIs)
+        foreach (var productUi in productUIs)
         {
-            if (product != null) Destroy(product.gameObject);
+            if (productUi != null) Destroy(productUi.gameObject);
         }
         productUIs.Clear();
 
-        if (ProductRegistry.Instance == null) return;
+        if (ProductRegistry.Instance == null || activeLayout == null) return;
 
-        // Update total count display based on actual items in warehouse data
-        totalProductDisplay.text = activeLayout.GetWarehouseData().GetTotalProducts().ToString();
+        var warehouseData = activeLayout.GetWarehouseData();
+        if (warehouseData == null) return;
+
+        if (totalProductDisplay != null)
+            totalProductDisplay.text = warehouseData.GetTotalProducts().ToString();
 
         List<ProductBase> allProducts = ProductRegistry.Instance.GetAllProducts();
         if (allProducts == null) return;
@@ -95,13 +109,13 @@ public class LiveProductCatalog : ProductCatalogListManager
 
         foreach (var p in allProducts)
         {
-            // Check if this product actually exists in our stored items dictionary
-            if (!storageItems.ContainsKey(p.customCode)) continue;
+            if (p == null || string.IsNullOrEmpty(p.customCode)) continue;
+            if (!storageItems.TryGetValue(p.customCode, out var items) || items.Count == 0) continue;
 
             bool matchesSearch = string.IsNullOrEmpty(searchQuery) ||
                 (p.productName != null && p.productName.ToLower().Contains(searchQuery)) ||
                 (p.customCode != null && p.customCode.ToLower().Contains(searchQuery)) ||
-                (p.labels != null && p.labels.Exists(l => l.ToLower().Contains(searchQuery)));
+                (p.labels != null && p.labels.Exists(l => l != null && l.ToLower().Contains(searchQuery)));
 
             if (matchesSearch)
             {
@@ -109,44 +123,51 @@ public class LiveProductCatalog : ProductCatalogListManager
             }
         }
 
-        // 3. Sorting Logic (A-Z / Z-A by Name or Code)
+        // 3. Catalog-level Sorting Logic (A-Z / Z-A by Name or Code)
         int sortMode = sortDropdown != null ? sortDropdown.value : 0;
         switch (sortMode)
         {
-            case 0: // Product Name (Ascending: A - Z)
-                filteredProducts.Sort((a, b) => string.Compare(a.productName, b.productName, System.StringComparison.OrdinalIgnoreCase));
+            case 0:
+                filteredProducts.Sort((a, b) => string.Compare(a.productName, b.productName, StringComparison.OrdinalIgnoreCase));
                 break;
-            case 1: // Product Name (Descending: Z - A)
-                filteredProducts.Sort((a, b) => string.Compare(b.productName, a.productName, System.StringComparison.OrdinalIgnoreCase));
+            case 1:
+                filteredProducts.Sort((a, b) => string.Compare(b.productName, a.productName, StringComparison.OrdinalIgnoreCase));
                 break;
-            case 2: // Custom Code (Ascending: A - Z)
-                filteredProducts.Sort((a, b) => string.Compare(a.customCode, b.customCode, System.StringComparison.OrdinalIgnoreCase));
+            case 2:
+                filteredProducts.Sort((a, b) => string.Compare(a.customCode, b.customCode, StringComparison.OrdinalIgnoreCase));
                 break;
-            case 3: // Custom Code (Descending: Z - A)
-                filteredProducts.Sort((a, b) => string.Compare(b.customCode, a.customCode, System.StringComparison.OrdinalIgnoreCase));
+            case 3:
+                filteredProducts.Sort((a, b) => string.Compare(b.customCode, a.customCode, StringComparison.OrdinalIgnoreCase));
                 break;
         }
 
-        // 4. Instantiate and pass the scattered location list (`storageItems[product.productId]`) to your UI row
+        // 4. Instantiate rows and any expanded sub-item cards (FEFO per SKU dropdown)
         foreach (var product in filteredProducts)
         {
-            // Make sure we have placement info for this product
+            List<PlacedItemInfo> placedItems = storageItems[product.customCode];
+
             ProductRowUI rowUI = Instantiate(rowPrefab, contentContainer);
             if (rowUI != null)
             {
-                rowUI.Initialize(product, productConfigUI, true, storageItems[product.customCode].Count);
+                rowUI.Initialize(product, productConfigUI, true, placedItems.Count);
                 activeRows.Add(rowUI);
             }
 
-
-            if(expandUiList.Contains(product.customCode))
+            if (expandUiList.Contains(product.customCode) && specificProductPrefab != null)
             {
-                foreach(var item in storageItems[product.customCode])
+                List<PlacedItemInfo> orderedItems = new List<PlacedItemInfo>(placedItems);
+                orderedItems.Sort((a, b) => CompareExpiryStatus(a, b, product.minDaysBeforeExpiryWarning));
+
+                foreach (var item in orderedItems)
                 {
                     var subItemUi = Instantiate(specificProductPrefab, contentContainer);
-                    subItemUi.SetInfo(item, ProductDateWarningInfo(product, item));
+                    if (subItemUi != null)
+                    {
+                        subItemUi.SetInfo(item, ProductDateWarningInfo(product, item));
+                        productUIs.Add(subItemUi);
+                    }
                 }
-            }         
+            }
         }
 
         DynamicContainer(contentContainer.childCount);
@@ -154,21 +175,89 @@ public class LiveProductCatalog : ProductCatalogListManager
 
     public void ToggleUiDisplay(string productId)
     {
-        if(expandUiList.Contains(productId))
+        if (string.IsNullOrEmpty(productId)) return;
+
+        if (expandUiList.Contains(productId))
             expandUiList.Remove(productId);
-        else expandUiList.Add(productId);
+        else
+            expandUiList.Add(productId);
 
         RefreshCatalogDisplay();
     }
 
     public bool ProductDateWarningInfo(ProductBase productBase, PlacedItemInfo placedItem)
     {
-        if(DateTime.TryParse(placedItem.item.expiredAt, out DateTime expiryDate))
-        {
-            double daysUntilExpiry = (expiryDate - DateTime.Now).TotalDays;
+        if (productBase == null || placedItem.item == null) return false;
 
-            return daysUntilExpiry < productBase.minDaysBeforeExpiryWarning;
+        if (TryParseWarehouseDate(placedItem.item.expiredAt, out DateTime expiryDate))
+        {
+            double daysUntilExpiry = (expiryDate.Date - DateTime.Today).TotalDays;
+            return daysUntilExpiry <= productBase.minDaysBeforeExpiryWarning;
         }
+
         return false;
+    }
+
+    private static int CompareExpiryStatus(PlacedItemInfo a, PlacedItemInfo b, int warningDays)
+    {
+        int rankA = GetExpiryStatusRank(a.item?.expiredAt, warningDays, out DateTime dateA);
+        int rankB = GetExpiryStatusRank(b.item?.expiredAt, warningDays, out DateTime dateB);
+
+        if (rankA != rankB)
+            return rankA.CompareTo(rankB);
+
+        if (rankA <= 2)
+        {
+            int dateCmp = dateA.CompareTo(dateB);
+            if (dateCmp != 0) return dateCmp;
+        }
+
+        // Tie-breaker: FIFO (earlier arrival first)
+        if (TryParseWarehouseDate(a.item?.arrivedAt, out DateTime arrA) &&
+            TryParseWarehouseDate(b.item?.arrivedAt, out DateTime arrB))
+        {
+            return arrA.Date.CompareTo(arrB.Date);
+        }
+
+        return 0;
+    }
+
+    // 0 = Expired, 1 = Expiring Soon, 2 = Healthy, 3 = Missing/Invalid
+    private static int GetExpiryStatusRank(string rawDate, int warningDays, out DateTime expiryDate)
+    {
+        expiryDate = DateTime.MaxValue;
+        if (!TryParseWarehouseDate(rawDate, out DateTime parsed))
+            return 3;
+
+        expiryDate = parsed.Date;
+        double daysLeft = (expiryDate - DateTime.Today).TotalDays;
+
+        if (daysLeft < 0) return 0;
+        if (daysLeft <= Math.Max(0, warningDays)) return 1;
+        return 2;
+    }
+
+    private static bool TryParseWarehouseDate(string rawDate, out DateTime parsedDate)
+    {
+        parsedDate = default;
+        if (string.IsNullOrWhiteSpace(rawDate)) return false;
+
+        string trimmed = rawDate.Trim();
+        string digitsOnly = trimmed.Replace("-", "").Replace("/", "");
+        string candidate = (digitsOnly.Length == 8 && long.TryParse(digitsOnly, out _))
+            ? $"{digitsOnly.Substring(0, 2)}-{digitsOnly.Substring(2, 2)}-{digitsOnly.Substring(4, 4)}"
+            : trimmed;
+
+        return DateTime.TryParseExact(
+                   candidate,
+                   "dd-MM-yyyy",
+                   CultureInfo.InvariantCulture,
+                   DateTimeStyles.None,
+                   out parsedDate)
+               || DateTime.TryParse(
+                   candidate,
+                   CultureInfo.InvariantCulture,
+                   DateTimeStyles.None,
+                   out parsedDate);
     }
 }

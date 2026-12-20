@@ -8007,7 +8007,7 @@ MonoBehaviour:
   jogController: {fileID: 1875932956}
   productExportManager: {fileID: 541359190}
   qrScanner: {fileID: 541359191}
-  activeLayout: {fileID: 859175656}
+  activeLayout: {fileID: 2022623289}
   runButton: {fileID: 980285331}
   stopButton: {fileID: 1807101930}
   homeButton: {fileID: 1304438903}
@@ -8053,7 +8053,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 5c1b6743a6e37e4468cad69e0d9503e0, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::ProductExportManager
-  activeLayout: {fileID: 859175656}
+  activeLayout: {fileID: 2022623289}
   plcManager: {fileID: 2022623287}
   slotIndexToPlcSlotOffset: 1
   pulseDuration: 0.15
@@ -8072,7 +8072,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::AutoProcessQrScanner
   plcManager: {fileID: 2022623287}
   plcMainController: {fileID: 541359189}
-  productSorting: {fileID: 0}
+  productSorting: {fileID: 2022623288}
   cameraPreview: {fileID: 348702469}
   aspectFitter: {fileID: 348702468}
   resultText: {fileID: 1496622246}
@@ -11800,7 +11800,6 @@ GameObject:
   serializedVersion: 6
   m_Component:
   - component: {fileID: 859175655}
-  - component: {fileID: 859175656}
   m_Layer: 5
   m_Name: CATALOG Layout
   m_TagString: Untagged
@@ -11828,30 +11827,6 @@ RectTransform:
   m_AnchoredPosition: {x: -847, y: 0}
   m_SizeDelta: {x: 0, y: 0}
   m_Pivot: {x: 0.5, y: 0.5}
---- !u!114 &859175656
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 859175654}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 43c963af8e60d954d9b7410c2aa47369, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::ActiveLayout
-  warehouseScrollViewContent: {fileID: 848990655}
-  shelfRowPrefab: {fileID: 8192340599480352340, guid: 1ed72ec5e82d5a549be8c4079b64bb7e, type: 3}
-  shelfRowSpacing: 100
-  addShelfButtonDefault: {x: 0, y: 0}
-  shelfSpawnDefault: {x: -695, y: 300}
-  addShelfOffset: {x: 0, y: 10}
-  shelfOffset: {x: 0, y: 150}
-  dirtyLimY: -350
-  dirtyOffsetY: 500
-  currentWarehouseData:
-    customShelves: []
-  warehouseEditor: {fileID: 1864034571}
 --- !u!1 &861277558
 GameObject:
   m_ObjectHideFlags: 0
@@ -26509,7 +26484,7 @@ MonoBehaviour:
   currentWarehouseData:
     customShelves: []
   addShelfButtonPrefab: {fileID: 8585710498904957146, guid: 1b8e77f65d8a4bd40a7bc2a9d57f52db, type: 3}
-  activeLayout: {fileID: 859175656}
+  activeLayout: {fileID: 0}
   loadLayoutButton: {fileID: 1799842087}
   saveLayoutButtonButton: {fileID: 1568547578}
   setActiveLayoutButton: {fileID: 1486819086}
@@ -28875,6 +28850,7 @@ GameObject:
   - component: {fileID: 2022623286}
   - component: {fileID: 2022623287}
   - component: {fileID: 2022623288}
+  - component: {fileID: 2022623289}
   m_Layer: 5
   m_Name: Canvas
   m_TagString: Untagged
@@ -29223,8 +29199,32 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::SmartWarehouse.Inventory.ProductSorting
   expiryThreshold: 60
   activeLayouts:
-  - {fileID: 859175656}
+  - {fileID: 0}
   allowNonEmptyFallback: 1
+--- !u!114 &2022623289
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 2022623279}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 43c963af8e60d954d9b7410c2aa47369, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::ActiveLayout
+  warehouseScrollViewContent: {fileID: 848990655}
+  shelfRowPrefab: {fileID: 8192340599480352340, guid: 1ed72ec5e82d5a549be8c4079b64bb7e, type: 3}
+  shelfRowSpacing: 100
+  addShelfButtonDefault: {x: 0, y: 0}
+  shelfSpawnDefault: {x: -695, y: 300}
+  addShelfOffset: {x: 0, y: 10}
+  shelfOffset: {x: 0, y: 150}
+  dirtyLimY: -350
+  dirtyOffsetY: 500
+  currentWarehouseData:
+    customShelves: []
+  warehouseEditor: {fileID: 1864034571}
 --- !u!1 &2026947779
 GameObject:
   m_ObjectHideFlags: 0
@@ -29278,7 +29278,7 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 2026947779}
-  m_Enabled: 1
+  m_Enabled: 0
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 43c963af8e60d954d9b7410c2aa47369, type: 3}
   m_Name: 
@@ -29302,7 +29302,7 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 2026947779}
-  m_Enabled: 0
+  m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: f52de12526426a74fb5169f5fd3b7b30, type: 3}
   m_Name: 
@@ -29334,6 +29334,7 @@ MonoBehaviour:
   totalProductDisplay: {fileID: 652226033}
   contentRectTransform: {fileID: 1996656421}
   specificProductPrefab: {fileID: 3443673159440869669, guid: f4b2b4c978bb3484fb75e57053f86a3c, type: 3}
+  activeLayout: {fileID: 2022623289}
 --- !u!114 &2026947785
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -29346,7 +29347,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 3d1bf640f993ecb4aa0871d440067650, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::WarehouseAnalyticsVisualizer
-  activeLayout: {fileID: 2026947782}
+  activeLayout: {fileID: 2022623289}
   occupancyText: {fileID: 1826236490}
   expirySummaryText: {fileID: 1196617659}
   pieSlicePrefab: {fileID: 7948215463907805913, guid: cea4c2807bc43d2438bf4bb351fe1c48, type: 3}

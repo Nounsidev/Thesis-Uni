@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.UI;
 
 public class ActiveLayout : WarehouseLayoutBase
 {
@@ -10,14 +9,33 @@ public class ActiveLayout : WarehouseLayoutBase
     [Header("Reference")]
     [SerializeField] private WarehouseManager warehouseEditor;
 
+    private void OnEnable()
+    {
+        CloudDataManager.OnDataLoaded += HandleCloudDataLoaded;
+    }
+
+    private void OnDisable()
+    {
+        CloudDataManager.OnDataLoaded -= HandleCloudDataLoaded;
+    }
+
     private void Start()
     {
-        LoadStorageData(CloudDataManager.GetWarehouseLayoutData());
+        if (CloudDataManager.IsDataLoaded)
+        {
+            LoadStorageData(CloudDataManager.GetWarehouseLayoutData());
+        }
+    }
+
+    private void HandleCloudDataLoaded(WarehouseLayoutData loadedLayout)
+    {
+        LoadStorageData(loadedLayout ?? CloudDataManager.GetWarehouseLayoutData());
     }
 
     public void SetActiveLayout(WarehouseLayoutData data)
     {
         currentWarehouseData = data;
+        RefreshAllUI();
         NotifyStockChanged();
     }
 
@@ -57,22 +75,65 @@ public class ActiveLayout : WarehouseLayoutBase
     {
         if (currentWarehouseData?.customShelves == null)
             return;
-        if (shelfId < 0 || shelfId >= currentWarehouseData.customShelves.Count)
-            return;
 
-        CustomShelfData shelf = currentWarehouseData.customShelves[shelfId];
+        CustomShelfData shelf = currentWarehouseData.customShelves
+            .Find(s => s != null && s.shelfId == shelfId);
         if (shelf?.slots == null)
             return;
-        if (slotId < 0 || slotId >= shelf.slots.Count)
-            return;
 
-        StockSlot slot = shelf.slots[slotId];
+        StockSlot slot = shelf.slots.Find(s => s != null && s.slotIndex == slotId);
         if (slot?.products == null)
             return;
 
         int id = slot.products.IndexOf(product);
         if (id >= 0)
-            slot.products[id] = null;
+            slot.products.RemoveAt(id);
+
+        RefreshAllUI();
+        SaveNewChange();
+        NotifyStockChanged();
+    }
+
+    public void UpdateShelfPriority(int shelfId, List<string> newPrioritizedProducts, bool saveToCloud = true)
+    {
+        if (currentWarehouseData?.customShelves == null)
+            return;
+
+        CustomShelfData shelf = currentWarehouseData.customShelves
+            .Find(s => s != null && s.shelfId == shelfId);
+        if (shelf == null)
+            return;
+
+        shelf.prioritizedProducts = newPrioritizedProducts != null
+            ? new List<string>(newPrioritizedProducts)
+            : new List<string>();
+
+        if (activeShelfUIElements.TryGetValue(shelfId, out ShelfRowUI shelfUI) && shelfUI != null)
+            shelfUI.RefreshPriorityUI();
+
+        if (saveToCloud)
+            SaveNewChange();
+
+        NotifyStockChanged();
+    }
+
+    public void DeleteAllProducts()
+    {
+        if (currentWarehouseData?.customShelves == null)
+            return;
+
+        for (int i = 0; i < currentWarehouseData.customShelves.Count; i++)
+        {
+            CustomShelfData shelf = currentWarehouseData.customShelves[i];
+            if (shelf?.slots == null) continue;
+
+            for (int j = 0; j < shelf.slots.Count; j++)
+            {
+                StockSlot slot = shelf.slots[j];
+                if (slot?.products != null)
+                    slot.products.Clear();
+            }
+        }
 
         RefreshAllUI();
         SaveNewChange();

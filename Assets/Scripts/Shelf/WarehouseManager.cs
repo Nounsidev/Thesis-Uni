@@ -16,7 +16,7 @@ public class WarehouseManager : WarehouseLayoutBase
     [SerializeField] private Button loadLayoutButton;
     [SerializeField] private Button saveLayoutButtonButton;
     [SerializeField] private Button setActiveLayoutButton;
-
+    [SerializeField] private Button deleteAllProductsButton;
 
     private Button spawnedAddButtonInstance;
     private string defaultSaveFilePath;
@@ -28,37 +28,72 @@ public class WarehouseManager : WarehouseLayoutBase
         else { Destroy(gameObject); return; }
 
         defaultSaveFilePath = Path.Combine(Application.persistentDataPath, "warehouse_layout.json");
-
-        SpawnAddShelfButton(addShelfButtonDefault);
     }
 
     private void Start()
     {
-        // Programmatically hook up button listeners via AddListener
         if (loadLayoutButton != null)
-        {
             loadLayoutButton.onClick.AddListener(LoadWarehouseLayoutLocally);
-        }
 
         if (saveLayoutButtonButton != null)
-        {
             saveLayoutButtonButton.onClick.AddListener(SaveWarehouseLayoutLocally);
-        }
 
         if (setActiveLayoutButton != null)
-        {
             setActiveLayoutButton.onClick.AddListener(SetActiveLayoutAndSyncToServer);
-        }
 
-        //LoadWarehouseLayoutLocally();
+        if (deleteAllProductsButton != null)
+            deleteAllProductsButton.onClick.AddListener(HandleDeleteAllProductsClicked);
+
+        if (spawnedAddButtonInstance == null)
+            SpawnAddShelfButton(addShelfButtonDefault);
     }
 
     private void OnDestroy()
     {
-        loadLayoutButton.onClick.RemoveListener(LoadWarehouseLayoutLocally);
-        saveLayoutButtonButton.onClick.RemoveListener(SaveWarehouseLayoutLocally);
-        setActiveLayoutButton.onClick.RemoveListener(SetActiveLayoutAndSyncToServer);
+        if (loadLayoutButton != null)
+            loadLayoutButton.onClick.RemoveListener(LoadWarehouseLayoutLocally);
 
+        if (saveLayoutButtonButton != null)
+            saveLayoutButtonButton.onClick.RemoveListener(SaveWarehouseLayoutLocally);
+
+        if (setActiveLayoutButton != null)
+            setActiveLayoutButton.onClick.RemoveListener(SetActiveLayoutAndSyncToServer);
+
+        if (deleteAllProductsButton != null)
+            deleteAllProductsButton.onClick.RemoveListener(HandleDeleteAllProductsClicked);
+    }
+
+    private void HandleDeleteAllProductsClicked()
+    {
+        if (currentWarehouseData?.customShelves != null)
+        {
+            for (int i = 0; i < currentWarehouseData.customShelves.Count; i++)
+            {
+                CustomShelfData shelf = currentWarehouseData.customShelves[i];
+                if (shelf?.slots == null) continue;
+
+                for (int j = 0; j < shelf.slots.Count; j++)
+                {
+                    StockSlot slot = shelf.slots[j];
+                    if (slot?.products != null)
+                        slot.products.Clear();
+                }
+            }
+
+            RefreshAllShelfUI();
+        }
+
+        if (activeLayout != null)
+            activeLayout.DeleteAllProducts();
+    }
+
+    private void RefreshAllShelfUI()
+    {
+        foreach (var kvp in activeShelfUIElements)
+        {
+            if (kvp.Value != null)
+                kvp.Value.RefreshUI();
+        }
     }
 
     public void CreateDefaultShelf()
@@ -68,6 +103,8 @@ public class WarehouseManager : WarehouseLayoutBase
 
     public void CreateCustomShelf(int rows, int cols)
     {
+        currentWarehouseData ??= new WarehouseLayoutData();
+
         CustomShelfData newShelf = new CustomShelfData
         {
             shelfId = currentWarehouseData.customShelves.Count,
@@ -87,36 +124,43 @@ public class WarehouseManager : WarehouseLayoutBase
 
         currentWarehouseData.customShelves.Add(newShelf);
         RebuildWarehouseUI();
-        //SaveWarehouseLayoutLocally(); // Local auto-save on structural edit
     }
 
     public void DeleteShelf(int shelfId)
     {
-        CustomShelfData targetShelf = currentWarehouseData.customShelves[shelfId];
-        if (targetShelf != null)
-        {
-            currentWarehouseData.customShelves.Remove(targetShelf);
-        }
+        if (currentWarehouseData?.customShelves == null)
+            return;
+
+        int index = currentWarehouseData.customShelves.FindIndex(s => s != null && s.shelfId == shelfId);
+        if (index < 0)
+            return;
+
+        currentWarehouseData.customShelves.RemoveAt(index);
         RefreshShelfId();
         RebuildWarehouseUI();
-        //SaveWarehouseLayoutLocally();
     }
 
     public void ResizeShelf(int shelfId, int newRows, int newCols)
     {
-        CustomShelfData targetShelf = currentWarehouseData.customShelves[shelfId];
+        if (currentWarehouseData?.customShelves == null)
+            return;
+
+        CustomShelfData targetShelf = currentWarehouseData.customShelves
+            .Find(s => s != null && s.shelfId == shelfId);
         if (targetShelf == null)
         {
-            Debug.Log("Null Target shelf");
+            Debug.LogWarning($"[WarehouseManager] Null Target shelf for ID: {shelfId}");
             return;
         }
 
-        if (targetShelf.rowCount == newRows && targetShelf.columnCount == newCols) return;
+        if (targetShelf.rowCount == newRows && targetShelf.columnCount == newCols)
+            return;
 
         targetShelf.rowCount = newRows;
         targetShelf.columnCount = newCols;
 
         int targetTotalSlots = newRows * newCols;
+        targetShelf.slots ??= new List<StockSlot>();
 
         if (targetShelf.slots.Count > targetTotalSlots)
         {
@@ -136,108 +180,130 @@ public class WarehouseManager : WarehouseLayoutBase
         }
 
         for (int i = 0; i < targetShelf.slots.Count; i++)
-        {
             targetShelf.slots[i].slotIndex = i;
-        }
+
         RebuildWarehouseUI(true);
-        //SaveWarehouseLayoutLocally();
     }
 
     public void PriorityChange(int shelfId, List<string> newPrioritizedProducts)
     {
-        Debug.Log("Shelf ID: " + shelfId);
-        CustomShelfData targetShelf = currentWarehouseData.customShelves[shelfId];
+        if (currentWarehouseData?.customShelves == null)
+            return;
+
+        CustomShelfData targetShelf = currentWarehouseData.customShelves
+            .Find(s => s != null && s.shelfId == shelfId);
         if (targetShelf == null)
         {
-            Debug.Log("Null Target shelf");
-            return; 
+            Debug.LogWarning($"[WarehouseManager] Null Target shelf for ID: {shelfId}");
+            return;
         }
 
-        targetShelf.prioritizedProducts = newPrioritizedProducts;
+        List<string> copy = newPrioritizedProducts != null
+            ? new List<string>(newPrioritizedProducts)
+            : new List<string>();
 
-        //activeShelfUIElements[shelfId].RefreshPriorityUI();
+        targetShelf.prioritizedProducts = copy;
+
+        if (activeShelfUIElements.TryGetValue(shelfId, out ShelfRowUI editorShelfUI) && editorShelfUI != null)
+            editorShelfUI.RefreshPriorityUI();
+
+        if (activeLayout != null)
+            activeLayout.UpdateShelfPriority(shelfId, copy, saveToCloud: true);
     }
 
     protected override Vector2 RebuildWarehouseUI(bool isEdit = true)
     {
-        if (spawnedAddButtonInstance != null)
-        {
-            Destroy(spawnedAddButtonInstance.gameObject);
-        }
+        DestroySpawnedAddButton();
         var lastSpawnPos = base.RebuildWarehouseUI(isEdit);
 
         SpawnAddShelfButton(lastSpawnPos);
         return lastSpawnPos;
     }
 
+    private void DestroySpawnedAddButton()
+    {
+        if (spawnedAddButtonInstance != null)
+        {
+            Destroy(spawnedAddButtonInstance.gameObject);
+            spawnedAddButtonInstance = null;
+        }
+
+        if (warehouseScrollViewContent == null || addShelfButtonPrefab == null)
+            return;
+
+        string prefabName = addShelfButtonPrefab.name;
+        for (int i = warehouseScrollViewContent.childCount - 1; i >= 0; i--)
+        {
+            Transform child = warehouseScrollViewContent.GetChild(i);
+            if (child != null && child.name.StartsWith(prefabName))
+                Destroy(child.gameObject);
+        }
+    }
+
     private void SpawnAddShelfButton(Vector2 spawnPos)
     {
+        if (addShelfButtonPrefab == null || warehouseScrollViewContent == null)
+            return;
+
+        DestroySpawnedAddButton();
+
         spawnedAddButtonInstance = Instantiate(addShelfButtonPrefab, warehouseScrollViewContent);
         spawnedAddButtonInstance.transform.localPosition = spawnPos;
         spawnedAddButtonInstance.transform.SetAsLastSibling();
 
-
         spawnedAddButtonInstance.onClick.RemoveAllListeners();
         spawnedAddButtonInstance.onClick.AddListener(CreateDefaultShelf);
-
     }
 
-    // ==========================================
-    // 1. LOAD BUTTON ACTION: Load layout locally from file destination
-    // ==========================================
     public void LoadWarehouseLayoutLocally()
     {
         if (File.Exists(defaultSaveFilePath))
         {
             string json = File.ReadAllText(defaultSaveFilePath);
             currentWarehouseData = JsonUtility.FromJson<WarehouseLayoutData>(json) ?? new WarehouseLayoutData();
-            LogManager.Instance.LogEvent(LogCategory.SYSTEM_Event, $"Warehouse layout loaded locally");
+            LogManager.Instance?.LogEvent(LogCategory.SYSTEM_Event, "Warehouse layout loaded locally");
         }
         else
         {
             currentWarehouseData = new WarehouseLayoutData();
-            LogManager.Instance.LogEvent(LogCategory.SYSTEM_Error, $"No warehouse layout found locally");
+            LogManager.Instance?.LogEvent(LogCategory.SYSTEM_Error, "No warehouse layout found locally");
         }
-        
+
         RebuildWarehouseUI();
     }
 
     private void RefreshShelfId()
-    { 
-        foreach(var shelf in currentWarehouseData.customShelves)
-        {
-            shelf.shelfId = currentWarehouseData.customShelves.IndexOf(shelf);
-        }
+    {
+        for (int i = 0; i < currentWarehouseData.customShelves.Count; i++)
+            currentWarehouseData.customShelves[i].shelfId = i;
     }
 
-    // ==========================================
-    // 2. SAVE BUTTON ACTION: Save layout locally to disk
-    // ==========================================
     public void SaveWarehouseLayoutLocally()
     {
         string json = JsonUtility.ToJson(currentWarehouseData, true);
         File.WriteAllText(defaultSaveFilePath, json);
-        //Debug.Log($"Warehouse layout saved locally to: {defaultSaveFilePath}");
-        LogManager.Instance.LogEvent(LogCategory.SYSTEM_Event, $"Warehouse layout saved locally");
-
-        // Open the folder in Windows Explorer so you can see the saved file
-        //string folderPath = Application.persistentDataPath;
-        //System.Diagnostics.Process.Start("explorer.exe", folderPath.Replace('/', '\\'));
+        LogManager.Instance?.LogEvent(LogCategory.SYSTEM_Event, "Warehouse layout saved locally");
     }
 
-    // ==========================================
-    // 3. SET BUTTON ACTION: Set active layout AND sync to server
-    // ==========================================
     public async void SetActiveLayoutAndSyncToServer()
     {
-        LoadingIcon.Instance.Show();
-        activeLayout.SetActiveLayout(currentWarehouseData);
-        await CloudDataManager.SaveWarehouseLayoutData(currentWarehouseData);
-        LoadingIcon.Instance.Hide();
+        if (LoadingIcon.Instance != null)
+            LoadingIcon.Instance.Show();
+
+        try
+        {
+            activeLayout?.SetActiveLayout(currentWarehouseData);
+            await CloudDataManager.SaveWarehouseLayoutData(currentWarehouseData);
+        }
+        finally
+        {
+            if (LoadingIcon.Instance != null)
+                LoadingIcon.Instance.Hide();
+        }
     }
 
     public void LoadLayoutData(WarehouseLayoutData layoutData)
-    { 
+    {
         currentWarehouseData = layoutData;
         RebuildWarehouseUI();
     }

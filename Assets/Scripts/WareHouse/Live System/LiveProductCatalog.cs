@@ -22,6 +22,24 @@ public class LiveProductCatalog : ProductCatalogListManager
         LoadProduct();
     }
 
+    private void OnEnable()
+    {
+        if (activeLayout != null)
+            activeLayout.OnStockChanged += HandleStockChanged;
+    }
+
+    private void OnDisable()
+    {
+        if (activeLayout != null)
+            activeLayout.OnStockChanged -= HandleStockChanged;
+    }
+
+    private void HandleStockChanged()
+    {
+        expandUiList.Clear();
+        LoadProduct();
+    }
+
     private void LoadProduct()
     {
         if (activeLayout == null) return;

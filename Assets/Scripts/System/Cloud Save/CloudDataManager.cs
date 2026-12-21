@@ -2,41 +2,62 @@ using SmartWarehouse.Cloud;
 using SmartWarehouse.Core;
 using SmartWarehouse.Inventory;
 using SmartWarehouse.Logging;
+using System;
 using System.Threading.Tasks;
 
 public static class CloudDataManager
 {
+    public static event Action<WarehouseLayoutData> OnDataLoaded;
+
+    public static bool IsDataLoaded { get; private set; }
+
     private static WarehouseLayoutData layoutData;
     private static readonly ICloudDataService cloudDataService = new CloudSaveDataService();
 
     /// <summary>
     /// Load Important Data when first start the application
     /// </summary>
-    /// <returns></returns>
     public static async Task LoadImportantData()
     {
-        //General Player Data
-        LoadingIcon.Instance.Show();
-        layoutData = await cloudDataService.LoadData<WarehouseLayoutData>(CloudSaveKey.GetPath(Key.Layout));
-        await TransactionManager.Instance.LoadTransactionsAsync();
-        await LogManager.Instance.LoadSystemLogAsync();
-        await ProductRegistry.Instance.InitializeRegistryAsync();
+        IsDataLoaded = false;
 
-        LoadingIcon.Instance.Hide();
+        if (LoadingIcon.Instance != null)
+            LoadingIcon.Instance.Show();
+
+        try
+        {
+            layoutData = await cloudDataService.LoadData<WarehouseLayoutData>(CloudSaveKey.GetPath(Key.Layout))
+                         ?? new WarehouseLayoutData();
+
+            if (TransactionManager.Instance != null)
+                await TransactionManager.Instance.LoadTransactionsAsync();
+
+            if (LogManager.Instance != null)
+                await LogManager.Instance.LoadSystemLogAsync();
+
+            if (ProductRegistry.Instance != null)
+                await ProductRegistry.Instance.InitializeRegistryAsync();
+
+            IsDataLoaded = true;
+            OnDataLoaded?.Invoke(layoutData);
+        }
+        finally
+        {
+            if (LoadingIcon.Instance != null)
+                LoadingIcon.Instance.Hide();
+        }
     }
 
     #region Save Data
-    public static async Task SaveWarehouseLayoutData(WarehouseLayoutData layoutData)
+    public static async Task SaveWarehouseLayoutData(WarehouseLayoutData data)
     {
-        await cloudDataService.SaveData(CloudSaveKey.GetPath(Key.Layout), layoutData);
-        CloudDataManager.layoutData = layoutData;
+        await cloudDataService.SaveData(CloudSaveKey.GetPath(Key.Layout), data);
+        layoutData = data;
     }
 
     public static WarehouseLayoutData GetWarehouseLayoutData()
     {
         return layoutData;
     }
-
     #endregion
-
 }

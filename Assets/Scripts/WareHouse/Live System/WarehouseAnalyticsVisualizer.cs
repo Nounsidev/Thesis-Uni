@@ -30,6 +30,11 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
     [Header("Chart 3: Expiry Status (Pie Chart, Per-SKU Thresholds)")]
     [SerializeField] private RectTransform expiryPieContainer;
 
+    [Header("Empty State Outline")]
+    [SerializeField] private Color emptyOutlineColor = new Color(0.55f, 0.60f, 0.70f, 0.75f);
+    [SerializeField, Range(0f, 1f)] private float emptyFillAlpha = 0.18f;
+    [SerializeField] private string emptyChartLabel = "No data (0)";
+
     [Header("Palette")]
     [SerializeField] private Color occupiedColor = new Color(0.20f, 0.62f, 0.86f);
     [SerializeField] private Color emptyColor = new Color(0.82f, 0.84f, 0.88f);
@@ -80,6 +85,9 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
         if (shelves == null || shelves.Count == 0)
         {
             ClearAllCharts();
+            RenderEmptyOutline(occupancyPieContainer, null, $"Occupancy: {emptyChartLabel}");
+            RenderEmptyOutline(productShareContainer, productLegendContainer, $"Product Share: {emptyChartLabel}");
+            RenderEmptyOutline(expiryPieContainer, null, $"Expiry: {emptyChartLabel}");
             UpdateSummaryText(0, 0, expiryBuckets);
             return;
         }
@@ -195,7 +203,11 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
         if (occupancyPieContainer == null || pieSlicePrefab == null) return;
 
         int total = occupied + empty;
-        if (total <= 0) return;
+        if (total <= 0)
+        {
+            RenderEmptyOutline(occupancyPieContainer, null, $"Occupancy: {emptyChartLabel}");
+            return;
+        }
 
         var slices = new List<(string label, int count, Color color)>
         {
@@ -213,7 +225,11 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
         if (productShareContainer == null || pieSlicePrefab == null) return;
 
         int total = skuCounts.Values.Sum();
-        if (total <= 0) return;
+        if (total <= 0)
+        {
+            RenderEmptyOutline(productShareContainer, productLegendContainer, $"Product Share: {emptyChartLabel}");
+            return;
+        }
 
         var slices = new List<(string label, int count, Color color)>();
         int index = 0;
@@ -233,7 +249,11 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
         if (expiryPieContainer == null || pieSlicePrefab == null) return;
 
         int total = buckets.Values.Sum();
-        if (total <= 0) return;
+        if (total <= 0)
+        {
+            RenderEmptyOutline(expiryPieContainer, null, $"Expiry: {emptyChartLabel}");
+            return;
+        }
 
         var slices = new List<(string label, int count, Color color)>
         {
@@ -245,6 +265,42 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
         };
 
         RenderPieSlices(slices, total, expiryPieContainer, null);
+    }
+
+    private void RenderEmptyOutline(RectTransform pieContainer, RectTransform legendContainer, string legendText)
+    {
+        if (pieContainer == null || pieSlicePrefab == null) return;
+
+        GameObject ringObj = Instantiate(pieSlicePrefab, pieContainer);
+        Image img = ringObj.GetComponent<Image>();
+        if (img != null)
+        {
+            img.type = Image.Type.Filled;
+            img.fillMethod = Image.FillMethod.Radial360;
+            img.fillOrigin = (int)Image.Origin360.Top;
+            img.fillClockwise = true;
+            img.fillAmount = 1f;
+            img.color = new Color(emptyOutlineColor.r, emptyOutlineColor.g, emptyOutlineColor.b, emptyFillAlpha);
+        }
+
+        RectTransform sliceRt = ringObj.GetComponent<RectTransform>();
+        if (sliceRt != null)
+            sliceRt.localEulerAngles = Vector3.zero;
+
+        Outline outline = ringObj.GetComponent<Outline>();
+        if (outline != null)
+        {
+            outline.effectColor = emptyOutlineColor;
+            outline.enabled = true;
+        }
+
+        if (legendContainer != null && legendEntryPrefab != null)
+        {
+            GameObject entry = Instantiate(legendEntryPrefab, legendContainer);
+            Image swatch = entry.GetComponentInChildren<Image>();
+            if (swatch != null) swatch.color = emptyOutlineColor;
+            SetLabelText(entry, legendText);
+        }
     }
 
     private void RenderPieSlices(

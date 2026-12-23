@@ -1,6 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using UnityEngine;
 using TMPro;
 using UnityEngine.UI;
@@ -83,16 +83,20 @@ public class ProductConfigUI : MonoBehaviour
     public void OnClickSelectIcon()
     {
 #if UNITY_EDITOR
-        // NativeFilePicker has no Editor backend, so use Unity's Editor dialog here.
         string path = UnityEditor.EditorUtility.OpenFilePanel("Select Product Icon", "", "png,jpg,jpeg");
-        LoadIconFromFile(path);
+        if (!string.IsNullOrEmpty(path)) LoadIconFromFile(path);
+#elif UNITY_STANDALONE_WIN
+        string path = WindowsFileDialog.OpenFile(
+            title: "Select Product Icon",
+            filter: "Image Files (*.png;*.jpg;*.jpeg)\0*.png;*.jpg;*.jpeg\0All Files (*.*)\0*.*\0");
+        if (!string.IsNullOrEmpty(path)) LoadIconFromFile(path);
 #elif HAS_NATIVE_FILE_PICKER
         NativeFilePicker.Permission permission = NativeFilePicker.PickFile((path) =>
         {
             if (!string.IsNullOrEmpty(path)) LoadIconFromFile(path);
         }, "Select Product Image", new string[] { "image/png", "image/jpeg" });
 #else
-        Debug.LogWarning("[ProductConfigUI] NativeFilePicker is not enabled for this build target (define HAS_NATIVE_FILE_PICKER for Android/iOS).");
+        Debug.LogWarning("[ProductConfigUI] File picker is not implemented for this build target.");
 #endif
     }
 
@@ -187,4 +191,77 @@ public class ProductConfigUI : MonoBehaviour
         uploadedIconTexture = null;
         if (iconPreviewImage != null) iconPreviewImage.sprite = defaultPlaceholderSprite;
     }
+
+#if UNITY_STANDALONE_WIN
+    private static class WindowsFileDialog
+    {
+        private const int OFN_FILEMUSTEXIST = 0x00001000;
+        private const int OFN_PATHMUSTEXIST = 0x00000800;
+        private const int OFN_NOCHANGEDIR = 0x00000008;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct OpenFileName
+        {
+            public int lStructSize;
+            public IntPtr hwndOwner;
+            public IntPtr hInstance;
+            public string lpstrFilter;
+            public string lpstrCustomFilter;
+            public int nMaxCustFilter;
+            public int nFilterIndex;
+            public IntPtr lpstrFile;
+            public int nMaxFile;
+            public string lpstrFileTitle;
+            public int nMaxFileTitle;
+            public string lpstrInitialDir;
+            public string lpstrTitle;
+            public int Flags;
+            public short nFileOffset;
+            public short nFileExtension;
+            public string lpstrDefExt;
+            public IntPtr lCustData;
+            public IntPtr lpfnHook;
+            public string lpstrTemplateName;
+            public IntPtr pvReserved;
+            public int dwReserved;
+            public int FlagsEx;
+        }
+
+        [DllImport("comdlg32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool GetOpenFileNameW(ref OpenFileName lpofn);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetActiveWindow();
+
+        public static string OpenFile(string title, string filter)
+        {
+            const int maxPath = 260;
+            IntPtr fileBuffer = Marshal.AllocHGlobal(maxPath * sizeof(char));
+
+            try
+            {
+                Marshal.WriteInt16(fileBuffer, 0);
+
+                var ofn = new OpenFileName
+                {
+                    lStructSize = Marshal.SizeOf<OpenFileName>(),
+                    hwndOwner = GetActiveWindow(),
+                    lpstrFilter = filter,
+                    nFilterIndex = 1,
+                    lpstrFile = fileBuffer,
+                    nMaxFile = maxPath,
+                    lpstrTitle = title,
+                    lpstrDefExt = "png",
+                    Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+                };
+
+                return GetOpenFileNameW(ref ofn) ? Marshal.PtrToStringUni(fileBuffer) : null;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(fileBuffer);
+            }
+        }
+    }
+#endif
 }

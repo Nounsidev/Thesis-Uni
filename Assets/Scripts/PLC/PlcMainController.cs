@@ -66,8 +66,9 @@ public class PlcMainController : MonoBehaviour
     [SerializeField] private string manualShelfFormat = "Selected Shelf: {0}";
     [SerializeField] private TextMeshProUGUI manualSelectedSlotText;
     [SerializeField] private string manualSlotFormat = "Selected Slot: {0}";
-    [SerializeField] private TextMeshProUGUI manualSelectedProductText;
-    [SerializeField] private string manualProductFormat = "Selected Product: {0}";
+    [SerializeField] private TextMeshProUGUI manualProductNameText;
+    [SerializeField] private TextMeshProUGUI manualExpiryDateText;
+    [SerializeField] private TextMeshProUGUI manualArrivalDateText;
     [SerializeField] private string manualEmptyProductLabel = "Empty";
     [SerializeField] private Button manualImportConfirmButton;
 
@@ -168,7 +169,7 @@ public class PlcMainController : MonoBehaviour
         RefreshModePanels(_isManualMode);
         UpdateAutoManualButtonLabel();
         RefreshManualSlotLabel(_selectedShelfId, _selectedSlotNumber);
-        RefreshManualProductLabel(_selectedShelfId, _selectedSlotNumber - slotIndexToPlcSlotOffset);
+        RefreshManualProductDetails(_selectedShelfId, _selectedSlotNumber - slotIndexToPlcSlotOffset);
         RefreshQueueUi();
     }
 
@@ -353,9 +354,10 @@ public class PlcMainController : MonoBehaviour
         if (plcManager != null && plcManager.IsConnected)
         {
             plcManager.WriteDeviceRegister(Addresses.D_SelectedSlot, clampedSlot);
+            plcManager.WriteDeviceRegister(Addresses.D_SelectedShelf, _selectedShelfId);
         }
 
-        EnqueueImportOrExport(isImport, string.Empty, clampedSlot, _selectedShelfId);
+        EnqueueImportOrExport(isImport, string.Empty, clampedSlot, 1, _selectedShelfId);
         ClearManualDisplay();
     }
 
@@ -369,7 +371,7 @@ public class PlcMainController : MonoBehaviour
     {
         if (manualSelectedShelfText != null) manualSelectedShelfText.text = string.Empty;
         if (manualSelectedSlotText != null) manualSelectedSlotText.text = string.Empty;
-        if (manualSelectedProductText != null) manualSelectedProductText.text = string.Empty;
+        UpdateManualProductDisplay(null);
     }
 
     public void TriggerRun()
@@ -467,7 +469,7 @@ public class PlcMainController : MonoBehaviour
     {
         if (shelfId >= 0) _selectedShelfId = shelfId;
         SelectSlotNumber(zeroBasedSlotIndex + slotIndexToPlcSlotOffset);
-        RefreshManualProductLabel(_selectedShelfId, zeroBasedSlotIndex);
+        RefreshManualProductDetails(_selectedShelfId, zeroBasedSlotIndex);
     }
 
     public void SelectSlotNumber(int plcSlotNumber)
@@ -484,35 +486,52 @@ public class PlcMainController : MonoBehaviour
         if (manualSelectedSlotText != null) manualSelectedSlotText.text = string.Format(manualSlotFormat, slotNumber);
     }
 
-    private void RefreshManualProductLabel(int shelfId, int slotIndex)
+    private void RefreshManualProductDetails(int shelfId, int slotIndex)
     {
-        if (manualSelectedProductText == null) return;
-
-        string fullCode = ResolveSlotFullProductCode(shelfId, slotIndex);
-        manualSelectedProductText.text = string.Format(
-            manualProductFormat,
-            string.IsNullOrWhiteSpace(fullCode) ? manualEmptyProductLabel : fullCode);
+        StorageItem item = ResolveSlotItem(shelfId, slotIndex);
+        UpdateManualProductDisplay(item);
     }
 
-    private string ResolveSlotFullProductCode(int shelfId, int slotIndex)
+    private void UpdateManualProductDisplay(StorageItem item)
     {
-        if (activeLayout == null || slotIndex < 0) return string.Empty;
+        if (item == null)
+        {
+            if (manualProductNameText != null) manualProductNameText.text = $"Product: {manualEmptyProductLabel}";
+            if (manualExpiryDateText != null) manualExpiryDateText.text = "Expiry: --";
+            if (manualArrivalDateText != null) manualArrivalDateText.text = "Arrival: --";
+            return;
+        }
+
+        string productName = string.IsNullOrWhiteSpace(item.itemId) ? "Unknown" : item.itemId.Trim();
+        if (ProductRegistry.Instance != null && !string.IsNullOrWhiteSpace(item.itemId))
+        {
+            ProductBase product = ProductRegistry.Instance.GetProduct(item.itemId.Trim());
+            if (product != null && !string.IsNullOrWhiteSpace(product.productName))
+                productName = product.productName.Trim();
+        }
+
+        string expiry = string.IsNullOrWhiteSpace(item.expiredAt) ? "--" : item.expiredAt.Trim();
+        string arrival = string.IsNullOrWhiteSpace(item.arrivedAt) ? "--" : item.arrivedAt.Trim();
+
+        if (manualProductNameText != null) manualProductNameText.text = $"Product: {productName}";
+        if (manualExpiryDateText != null) manualExpiryDateText.text = $"Expiry: {expiry}";
+        if (manualArrivalDateText != null) manualArrivalDateText.text = $"Arrival: {arrival}";
+    }
+
+    private StorageItem ResolveSlotItem(int shelfId, int slotIndex)
+    {
+        if (activeLayout == null || slotIndex < 0) return null;
 
         WarehouseLayoutData data = activeLayout.GetWarehouseData();
-        if (data?.customShelves == null) return string.Empty;
+        if (data?.customShelves == null) return null;
 
         CustomShelfData shelf = data.customShelves.FirstOrDefault(s => s != null && s.shelfId == shelfId);
-        if (shelf?.slots == null) return string.Empty;
+        if (shelf?.slots == null) return null;
 
         StockSlot slot = shelf.slots.FirstOrDefault(s => s != null && s.slotIndex == slotIndex);
-        if (slot?.products == null || slot.products.Count == 0) return string.Empty;
+        if (slot?.products == null || slot.products.Count == 0) return null;
 
-        StorageItem item = slot.products.FirstOrDefault(p => p != null && !string.IsNullOrWhiteSpace(p.itemId));
-        if (item == null) return string.Empty;
-
-        string code = item.itemId.Trim();
-        string expiry = string.IsNullOrWhiteSpace(item.expiredAt) ? string.Empty : item.expiredAt.Trim();
-        return string.IsNullOrEmpty(expiry) ? code : $"{code}-{expiry}";
+        return slot.products.FirstOrDefault(p => p != null && !string.IsNullOrWhiteSpace(p.itemId));
     }
 
     private void EnqueueImportOrExport(bool isImport, string productId, int manualSlot, int quantity = 1, int manualShelfId = 0)
@@ -670,6 +689,7 @@ public class PlcMainController : MonoBehaviour
             SetManualMode(true);
             SelectShelfAndSlotByIndex(task.manualShelfId, clampedSlot - slotIndexToPlcSlotOffset);
             plcManager.WriteDeviceRegister(Addresses.D_SelectedSlot, clampedSlot);
+            plcManager.WriteDeviceRegister(Addresses.D_SelectedShelf, task.manualShelfId);
             plcManager.PulseMBit(isImport ? Addresses.M_Import : Addresses.M_Export, pulseDuration);
             return true;
         }

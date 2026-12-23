@@ -8,6 +8,7 @@ public class ActiveLayout : WarehouseLayoutBase
 
     [Header("Reference")]
     [SerializeField] private WarehouseManager warehouseEditor;
+    [SerializeField] private PlcMainController plcMainController;
 
     private void OnEnable()
     {
@@ -17,6 +18,7 @@ public class ActiveLayout : WarehouseLayoutBase
     private void OnDisable()
     {
         CloudDataManager.OnDataLoaded -= HandleCloudDataLoaded;
+        UnsubscribeAllShelfSlots();
     }
 
     private void Start()
@@ -149,6 +151,10 @@ public class ActiveLayout : WarehouseLayoutBase
         {
             await CloudDataManager.SaveWarehouseLayoutData(currentWarehouseData);
         }
+        catch (Exception ex)
+        {
+            Debug.LogError($"[ActiveLayout] Failed to save warehouse layout to cloud: {ex.Message}");
+        }
         finally
         {
             if (LoadingIcon.Instance != null)
@@ -158,6 +164,7 @@ public class ActiveLayout : WarehouseLayoutBase
 
     protected override Vector2 RebuildWarehouseUI(bool isEdit = false)
     {
+        UnsubscribeAllShelfSlots();
         base.RebuildWarehouseUI(isEdit);
         RefreshAllUI();
         return Vector2.zero;
@@ -167,7 +174,46 @@ public class ActiveLayout : WarehouseLayoutBase
     {
         foreach (var kvp in activeShelfUIElements)
         {
-            if (kvp.Value != null) kvp.Value.RefreshUI();
+            ShelfRowUI shelfUI = kvp.Value;
+            if (shelfUI == null) continue;
+
+            shelfUI.RefreshUI();
+            BindShelfSlotEvents(shelfUI);
+        }
+    }
+
+    private void BindShelfSlotEvents(ShelfRowUI shelfUI)
+    {
+        if (plcMainController == null || shelfUI == null) return;
+
+        StockSlotUIElement[] slotElements = shelfUI.GetComponentsInChildren<StockSlotUIElement>(true);
+        for (int i = 0; i < slotElements.Length; i++)
+        {
+            StockSlotUIElement slotUi = slotElements[i];
+            if (slotUi == null) continue;
+
+            slotUi.OnSlotSelected -= plcMainController.HandleSlotSelected;
+            slotUi.OnSlotSelected += plcMainController.HandleSlotSelected;
+        }
+    }
+
+    private void UnsubscribeAllShelfSlots()
+    {
+        if (plcMainController == null || activeShelfUIElements == null) return;
+
+        foreach (var kvp in activeShelfUIElements)
+        {
+            ShelfRowUI shelfUI = kvp.Value;
+            if (shelfUI == null) continue;
+
+            StockSlotUIElement[] slotElements = shelfUI.GetComponentsInChildren<StockSlotUIElement>(true);
+            for (int i = 0; i < slotElements.Length; i++)
+            {
+                StockSlotUIElement slotUi = slotElements[i];
+                if (slotUi == null) continue;
+
+                slotUi.OnSlotSelected -= plcMainController.HandleSlotSelected;
+            }
         }
     }
 

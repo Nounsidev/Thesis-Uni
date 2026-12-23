@@ -30,7 +30,7 @@ public class CatalogCloudIconExporter : MonoBehaviour
     {
         if (!exportManifestOnEnable || _hasExportedThisEnable) return;
         _hasExportedThisEnable = true;
-        StartCoroutine(ExportOnEnableRoutine());
+       // StartCoroutine(ExportOnEnableRoutine());
     }
 
     private void OnDisable()

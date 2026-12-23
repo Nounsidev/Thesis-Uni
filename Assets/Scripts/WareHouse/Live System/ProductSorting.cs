@@ -44,6 +44,7 @@ namespace SmartWarehouse.Inventory
             for (int i = 0; i < activeLayouts.Length; i++)
             {
                 if (activeLayouts[i] == null) continue;
+                Debug.Log($"Shelf {shelfData.shelfId}, slot {stockSlot.slotIndex}.", this);
                 activeLayouts[i].AddToWarehouse(storageItem, shelfData.shelfId, stockSlot.slotIndex);
             }
         }

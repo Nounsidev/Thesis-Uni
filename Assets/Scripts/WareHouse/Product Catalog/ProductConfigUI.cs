@@ -4,8 +4,6 @@ using System.IO;
 using UnityEngine;
 using TMPro;
 using UnityEngine.UI;
-using ZXing;
-using ZXing.Common;
 using SmartWarehouse.Core;
 using SmartWarehouse.Cloud;
 using SmartWarehouse.Inventory;
@@ -34,16 +32,16 @@ public class ProductConfigUI : MonoBehaviour
 
     private void Awake()
     {
-        submitButton.onClick.AddListener(SubmitAndSaveNewProduct);
-        cancelButton.onClick.AddListener(ClearFormFields);
-        selectIconButton.onClick.AddListener(OnClickSelectIcon);
+        if (submitButton != null) submitButton.onClick.AddListener(SubmitAndSaveNewProduct);
+        if (cancelButton != null) cancelButton.onClick.AddListener(ClearFormFields);
+        if (selectIconButton != null) selectIconButton.onClick.AddListener(OnClickSelectIcon);
     }
 
     private void OnDisable()
     {
-        submitButton.onClick.RemoveListener(SubmitAndSaveNewProduct);
-        cancelButton.onClick.RemoveListener(ClearFormFields);
-        selectIconButton.onClick.RemoveListener(OnClickSelectIcon);
+        if (submitButton != null) submitButton.onClick.RemoveListener(SubmitAndSaveNewProduct);
+        if (cancelButton != null) cancelButton.onClick.RemoveListener(ClearFormFields);
+        if (selectIconButton != null) selectIconButton.onClick.RemoveListener(OnClickSelectIcon);
     }
 
     /// <summary>
@@ -72,14 +70,12 @@ public class ProductConfigUI : MonoBehaviour
         if (stockWarningField != null) stockWarningField.text = product.minStockWarningThreshold.ToString();
 
         // Load existing icon if available locally
-        string localIconPath = Path.Combine(Application.persistentDataPath, product.iconFileName);
-        if (File.Exists(localIconPath))
+        if (!string.IsNullOrEmpty(product.iconFileName))
         {
-            byte[] fileData = File.ReadAllBytes(localIconPath);
-            uploadedIconTexture = new Texture2D(2, 2);
-            if (uploadedIconTexture.LoadImage(fileData))
+            string localIconPath = Path.Combine(Application.persistentDataPath, product.iconFileName);
+            if (File.Exists(localIconPath))
             {
-                iconPreviewImage.sprite = Sprite.Create(uploadedIconTexture, new Rect(0, 0, uploadedIconTexture.width, uploadedIconTexture.height), new Vector2(0.5f, 0.5f));
+                LoadIconFromFile(localIconPath);
             }
         }
     }
@@ -87,31 +83,42 @@ public class ProductConfigUI : MonoBehaviour
     public void OnClickSelectIcon()
     {
 #if UNITY_EDITOR
-        string path = UnityEditor.EditorUtility.OpenFilePanel("Select Product Icon", "", "png,jpg");
+        // NativeFilePicker has no Editor backend, so use Unity's Editor dialog here.
+        string path = UnityEditor.EditorUtility.OpenFilePanel("Select Product Icon", "", "png,jpg,jpeg");
         LoadIconFromFile(path);
-#else
+#elif HAS_NATIVE_FILE_PICKER
         NativeFilePicker.Permission permission = NativeFilePicker.PickFile((path) =>
         {
             if (!string.IsNullOrEmpty(path)) LoadIconFromFile(path);
         }, "Select Product Image", new string[] { "image/png", "image/jpeg" });
+#else
+        Debug.LogWarning("[ProductConfigUI] NativeFilePicker is not enabled for this build target (define HAS_NATIVE_FILE_PICKER for Android/iOS).");
 #endif
     }
 
     private void LoadIconFromFile(string path)
     {
-        if (string.IsNullOrEmpty(path)) return;
+        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+
         byte[] fileData = File.ReadAllBytes(path);
-        uploadedIconTexture = new Texture2D(2, 2);
-        if (uploadedIconTexture.LoadImage(fileData))
+        if (uploadedIconTexture == null)
+            uploadedIconTexture = new Texture2D(2, 2);
+
+        if (uploadedIconTexture.LoadImage(fileData) && iconPreviewImage != null)
         {
-            iconPreviewImage.sprite = Sprite.Create(uploadedIconTexture, new Rect(0, 0, uploadedIconTexture.width, uploadedIconTexture.height), new Vector2(0.5f, 0.5f));
+            iconPreviewImage.sprite = Sprite.Create(
+                uploadedIconTexture,
+                new Rect(0, 0, uploadedIconTexture.width, uploadedIconTexture.height),
+                new Vector2(0.5f, 0.5f));
         }
     }
 
     private async void SubmitAndSaveNewProduct()
     {
-        string productName = nameInputField.text;
-        string customCode = isEditingMode ? editingCustomCode : codeInputField.text.ToUpper();
+        string productName = nameInputField != null ? nameInputField.text : string.Empty;
+        string customCode = isEditingMode
+            ? editingCustomCode
+            : (codeInputField != null ? codeInputField.text.ToUpper() : string.Empty);
 
         if (string.IsNullOrEmpty(productName) || string.IsNullOrEmpty(customCode))
         {
@@ -123,8 +130,7 @@ public class ProductConfigUI : MonoBehaviour
 
         if (isEditingMode && ProductRegistry.Instance != null)
         {
-            product = ProductRegistry.Instance.GetProduct(customCode);
-            if (product == null) product = new ProductBase { customCode = customCode };
+            product = ProductRegistry.Instance.GetProduct(customCode) ?? new ProductBase { customCode = customCode };
         }
         else
         {
@@ -145,8 +151,11 @@ public class ProductConfigUI : MonoBehaviour
             }
         }
 
-        if (int.TryParse(expiryWarningField.text, out int expiryDays)) product.minDaysBeforeExpiryWarning = expiryDays;
-        if (int.TryParse(stockWarningField.text, out int stockThreshold)) product.minStockWarningThreshold = stockThreshold;
+        if (expiryWarningField != null && int.TryParse(expiryWarningField.text, out int expiryDays))
+            product.minDaysBeforeExpiryWarning = expiryDays;
+
+        if (stockWarningField != null && int.TryParse(stockWarningField.text, out int stockThreshold))
+            product.minStockWarningThreshold = stockThreshold;
 
         if (uploadedIconTexture != null)
         {
@@ -156,8 +165,7 @@ public class ProductConfigUI : MonoBehaviour
             await CloudFileSaving.SaveBytesAsync(Key.ProductIcon, iconBytes);
         }
 
-        
-        ProductRegistry.Instance.AddAndSyncNewProduct(product);
+        ProductRegistry.Instance?.AddAndSyncNewProduct(product);
         Debug.Log($"Product '{productName}' successfully {(isEditingMode ? "updated" : "created")} and synced!");
         ClearFormFields();
     }

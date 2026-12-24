@@ -2,6 +2,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using SmartWarehouse.Inventory;
 using TMPro;
@@ -33,6 +34,7 @@ public class PlcMainController : MonoBehaviour
         public int quantity;
         public int manualShelfId;
         public int manualSlotNumber;
+        public bool qrValidated;
     }
 
     [Header("References")]
@@ -83,7 +85,9 @@ public class PlcMainController : MonoBehaviour
     [SerializeField] private float commandDelaySeconds = 1.5f;
     [SerializeField] private float completionPollInterval = 0.1f;
     [SerializeField] private bool waitForPlcCompletion = true;
+    [SerializeField] private float busyArmTimeoutSeconds = 3f;
     [SerializeField] private float maxWaitSecondsPerTask = 60f;
+    [SerializeField] private bool requireMotionDoneBit = false;
     [SerializeField] private bool autoStartQueue = true;
     [SerializeField] private Button clearQueueButton;
     [SerializeField] private TextMeshProUGUI queueListText;
@@ -92,6 +96,7 @@ public class PlcMainController : MonoBehaviour
 
     [Header("Timing")]
     [SerializeField] private float pulseDuration = 0.15f;
+    [SerializeField] private bool debugLogs = true;
 
     public event Action<string, string, bool> OnSensorChanged;
     public event Action<string, string, bool> OnMBitChanged;
@@ -108,11 +113,14 @@ public class PlcMainController : MonoBehaviour
     private readonly Queue<QueueTask> _pendingTasks = new Queue<QueueTask>();
     private readonly List<QueueTask> _snapshotList = new List<QueueTask>();
     private readonly StringBuilder _queueListBuilder = new StringBuilder();
+    private readonly Dictionary<string, bool> _lastKnownMStates = new Dictionary<string, bool>();
 
     private QueueTask? _activeTask;
     private int _nextTaskId = 1;
     private bool _isQueuePaused;
     private bool _skipDelayForNextTask;
+    private bool _dispatchingCycle;
+    private bool _warnedMissingBusyWatch;
 
     private bool _isManualMode;
     private bool _isMasterStopped;
@@ -125,6 +133,10 @@ public class PlcMainController : MonoBehaviour
     private string _lastMatchedQrCode = string.Empty;
     private StorageItem _lastMatchedQrItem;
 
+    private static MethodInfo _tryReadMBitMethod;
+    private static MethodInfo _readMBitMethod;
+    private static bool _reflectionInitialized;
+
     public bool IsManualMode => _isManualMode;
     public bool IsMasterStopped => _isMasterStopped;
     public bool IsSystemRunning
@@ -133,7 +145,7 @@ public class PlcMainController : MonoBehaviour
         {
             if (_isMasterStopped) return false;
             if (plcManager != null && plcManager.IsConnected &&
-                plcManager.TryGetMonitoredMState(Addresses.M_Run, out bool isRun))
+                TryReadMonitoredOrDirectMState(Addresses.M_Run, out bool isRun))
             {
                 return isRun;
             }
@@ -165,12 +177,34 @@ public class PlcMainController : MonoBehaviour
         if (qrScanner == null) qrScanner = FindAnyObjectByType<AutoProcessQrScanner>();
         if (activeLayout == null) activeLayout = FindAnyObjectByType<ActiveLayout>();
 
+        CachePlcReadMethods();
         ClearWarning();
         RefreshModePanels(_isManualMode);
         UpdateAutoManualButtonLabel();
         RefreshManualSlotLabel(_selectedShelfId, _selectedSlotNumber);
         RefreshManualProductDetails(_selectedShelfId, _selectedSlotNumber - slotIndexToPlcSlotOffset);
         RefreshQueueUi();
+    }
+
+    private static void CachePlcReadMethods()
+    {
+        if (_reflectionInitialized) return;
+        _reflectionInitialized = true;
+
+        Type t = typeof(PlcManager);
+        _tryReadMBitMethod = t.GetMethod(
+            "TryReadMBit",
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            null,
+            new[] { typeof(string), typeof(bool).MakeByRefType() },
+            null);
+
+        _readMBitMethod = t.GetMethod(
+            "ReadMBit",
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            null,
+            new[] { typeof(string) },
+            null);
     }
 
     private void OnEnable()
@@ -196,6 +230,7 @@ public class PlcMainController : MonoBehaviour
     private void OnDisable()
     {
         _waitingForQrScan = false;
+        _dispatchingCycle = false;
         jogController?.StopActiveJog();
         UnbindUi();
 
@@ -244,10 +279,99 @@ public class PlcMainController : MonoBehaviour
         SelectShelfAndSlotByIndex(shelfId, slotIndex);
     }
 
+    private bool TryReadMonitoredOrDirectMState(string address, out bool state, bool allowCachedFallback = true)
+    {
+        state = false;
+        if (string.IsNullOrWhiteSpace(address)) return false;
+
+        if (plcManager == null || !plcManager.IsConnected)
+        {
+            if (allowCachedFallback && _lastKnownMStates.TryGetValue(address, out bool disconnectedCached))
+            {
+                state = disconnectedCached;
+                return true;
+            }
+            return false;
+        }
+
+        if (plcManager.TryGetMonitoredMState(address, out state))
+        {
+            _lastKnownMStates[address] = state;
+            return true;
+        }
+
+        CachePlcReadMethods();
+
+        if (_tryReadMBitMethod != null)
+        {
+            object[] args = { address, false };
+            object result = _tryReadMBitMethod.Invoke(plcManager, args);
+            if (result is bool ok && ok)
+            {
+                state = (bool)args[1];
+                _lastKnownMStates[address] = state;
+                return true;
+            }
+        }
+
+        if (_readMBitMethod != null)
+        {
+            try
+            {
+                object value = _readMBitMethod.Invoke(plcManager, new object[] { address });
+                if (value is bool b)
+                {
+                    state = b;
+                    _lastKnownMStates[address] = state;
+                    return true;
+                }
+            }
+            catch
+            {
+                // Fall through to cached state below.
+            }
+        }
+
+        if (allowCachedFallback && _lastKnownMStates.TryGetValue(address, out bool cachedState))
+        {
+            state = cachedState;
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool TryReadBusyState(out bool busy)
+    {
+        if (TryReadMonitoredOrDirectMState(Addresses.M_Busy, out busy, allowCachedFallback: true))
+            return true;
+
+        if (_activeTask.HasValue && waitForPlcCompletion)
+        {
+            busy = true;
+            _lastKnownMStates[Addresses.M_Busy] = true;
+            return true;
+        }
+
+        busy = false;
+        return false;
+    }
+
+    private bool IsPlcBusy() => TryReadBusyState(out bool busy) && busy;
+
     private void SyncScannerGate()
     {
         if (qrScanner == null) return;
-        qrScanner.SetControllerGate(true, "Scanner active.");
+
+        bool canScan =
+            !_isMasterStopped &&
+            !_isManualMode &&
+            !_isQueuePaused &&
+            !_dispatchingCycle &&
+            !IsPlcBusy() &&
+            (!_activeTask.HasValue || _waitingForQrScan);
+
+        qrScanner.SetControllerGate(canScan, canScan ? "Scanner active." : "Scanner gated (busy/inactive).");
     }
 
     private void BeginQrScanWait(string expectedProductId)
@@ -257,6 +381,7 @@ public class PlcMainController : MonoBehaviour
         _lastMatchedQrCode = string.Empty;
         _lastMatchedQrItem = null;
         _waitingForQrScan = true;
+        SyncScannerGate();
     }
 
     private void CancelQrScanWait()
@@ -264,11 +389,12 @@ public class PlcMainController : MonoBehaviour
         _waitingForQrScan = false;
         _qrScanMatched = false;
         _expectedQrProductId = string.Empty;
+        SyncScannerGate();
     }
 
     private void HandleProductQrScanned(string code, StorageItem scannedItem)
     {
-        if (!_waitingForQrScan) return;
+        if (!_waitingForQrScan || _dispatchingCycle || IsPlcBusy()) return;
 
         if (requireMatchingProductIdOnScan && !string.IsNullOrWhiteSpace(_expectedQrProductId))
         {
@@ -287,7 +413,59 @@ public class PlcMainController : MonoBehaviour
         _lastMatchedQrItem = scannedItem;
         _qrScanMatched = true;
         _waitingForQrScan = false;
+        SyncScannerGate();
         OnAutoImportQrMatched?.Invoke(code, scannedItem);
+    }
+
+    public void EnqueueAutoImportTask(int shelfId, int slotNumber, string productId = "")
+    {
+        if (_isMasterStopped)
+        {
+            ShowWarning("Master Stop is active; press Start (M0) first.");
+            return;
+        }
+
+        int clampedSlot = Mathf.Clamp(slotNumber, 1, 9);
+        EnqueueTask(new QueueTask
+        {
+            taskId = _nextTaskId++,
+            operation = QueueOperationType.Import,
+            sourceMode = QueueSourceMode.Auto,
+            productId = productId ?? string.Empty,
+            quantity = 1,
+            manualShelfId = Mathf.Max(0, shelfId),
+            manualSlotNumber = clampedSlot,
+            qrValidated = true
+        });
+        EnsureQueueLoopRunning();
+    }
+
+    public void WriteSelectedSlotRegister(int shelfId, int slotIndex)
+    {
+        if (plcManager == null || !plcManager.IsConnected)
+        {
+            Debug.LogWarning($"[PlcMainController] Skipped D17 write (shelf={shelfId}, slot={slotIndex}): plcManager null or disconnected.", this);
+            return;
+        }
+
+        int plcSlotNumber = slotIndex + slotIndexToPlcSlotOffset;
+        if (plcSlotNumber < 1 || plcSlotNumber > 9)
+        {
+            Debug.LogWarning($"[PlcMainController] Out-of-range D17 slot {plcSlotNumber} for shelf {shelfId}, slotIndex {slotIndex} (expected 1..9).", this);
+            return;
+        }
+
+        if (debugLogs)
+            Debug.Log($"[PlcMainController] WriteDRegister({Addresses.D_SelectedSlot}, {plcSlotNumber}) executed for shelf {shelfId}, slot {slotIndex}.", this);
+
+        plcManager.WriteDRegister(Addresses.D_SelectedSlot, plcSlotNumber);
+    }
+
+    public void SetQrOkBit(bool isValid)
+    {
+        if (plcManager == null || !plcManager.IsConnected) return;
+        plcManager.WriteMBit(Addresses.M_QrOk, isValid);
+        _lastKnownMStates[Addresses.M_QrOk] = isValid;
     }
 
     public void ConfirmManualImport() => ConfirmManualOperation(isImport: true);
@@ -333,7 +511,8 @@ public class PlcMainController : MonoBehaviour
             operation = QueueOperationType.Export,
             sourceMode = QueueSourceMode.Auto,
             productId = productId,
-            quantity = quantity
+            quantity = quantity,
+            qrValidated = false
         });
 
         ClearAutoInputs();
@@ -351,13 +530,7 @@ public class PlcMainController : MonoBehaviour
         }
 
         int clampedSlot = Mathf.Clamp(_selectedSlotNumber, 1, 9);
-        if (plcManager != null && plcManager.IsConnected)
-        {
-            plcManager.WriteDeviceRegister(Addresses.D_SelectedSlot, clampedSlot);
-            plcManager.WriteDeviceRegister(Addresses.D_SelectedShelf, _selectedShelfId);
-        }
-
-        EnqueueImportOrExport(isImport, string.Empty, clampedSlot, 1, _selectedShelfId);
+        EnqueueImportOrExport(isImport, string.Empty, clampedSlot, 1, _selectedShelfId, qrValidated: isImport);
         ClearManualDisplay();
     }
 
@@ -381,6 +554,7 @@ public class PlcMainController : MonoBehaviour
         ClearWarning();
         _isMasterStopped = false;
         plcManager.WriteMBit(Addresses.M_StopProcess, false);
+        _lastKnownMStates[Addresses.M_StopProcess] = false;
         ApplyModeBitsToPlc(_isManualMode);
         plcManager.PulseMBit(Addresses.M_Start, pulseDuration);
 
@@ -393,12 +567,20 @@ public class PlcMainController : MonoBehaviour
         if (plcManager == null || !plcManager.IsConnected) return;
 
         _isMasterStopped = true;
+        _dispatchingCycle = false;
         CancelQrScanWait();
         jogController?.StopActiveJog();
         PauseQueue();
         SyncScannerGate();
 
+        plcManager.WriteMBit(Addresses.M_QrOk, false);
+        plcManager.WriteMBit(Addresses.M_Import, false);
+        plcManager.WriteMBit(Addresses.M_Export, false);
         plcManager.WriteMBit(Addresses.M_StopProcess, true);
+        _lastKnownMStates[Addresses.M_QrOk] = false;
+        _lastKnownMStates[Addresses.M_Import] = false;
+        _lastKnownMStates[Addresses.M_Export] = false;
+        _lastKnownMStates[Addresses.M_StopProcess] = true;
         plcManager.PulseMBit(Addresses.M_Stop, pulseDuration);
     }
 
@@ -406,6 +588,7 @@ public class PlcMainController : MonoBehaviour
     {
         if (plcManager == null || !plcManager.IsConnected) return;
         plcManager.WriteMBit(Addresses.M_Home, true);
+        _lastKnownMStates[Addresses.M_Home] = true;
     }
 
     public void ToggleAutoManualMode() => SetManualMode(!_isManualMode);
@@ -431,6 +614,9 @@ public class PlcMainController : MonoBehaviour
         plcManager.WriteMBit(Addresses.M_AutoManual, isAuto);
         plcManager.WriteMBit(Addresses.M_Auto, isAuto);
         plcManager.WriteMBit(Addresses.M_Manual, isManual);
+        _lastKnownMStates[Addresses.M_AutoManual] = isAuto;
+        _lastKnownMStates[Addresses.M_Auto] = isAuto;
+        _lastKnownMStates[Addresses.M_Manual] = isManual;
     }
 
     private void RefreshModePanels(bool isManual)
@@ -534,7 +720,7 @@ public class PlcMainController : MonoBehaviour
         return slot.products.FirstOrDefault(p => p != null && !string.IsNullOrWhiteSpace(p.itemId));
     }
 
-    private void EnqueueImportOrExport(bool isImport, string productId, int manualSlot, int quantity = 1, int manualShelfId = 0)
+    private void EnqueueImportOrExport(bool isImport, string productId, int manualSlot, int quantity = 1, int manualShelfId = 0, bool qrValidated = false)
     {
         bool useManual = manualSlot >= 1 && manualSlot <= 9;
         EnqueueTask(new QueueTask
@@ -545,7 +731,8 @@ public class PlcMainController : MonoBehaviour
             productId = productId ?? string.Empty,
             quantity = Mathf.Max(1, quantity),
             manualShelfId = useManual ? Mathf.Max(0, manualShelfId) : 0,
-            manualSlotNumber = useManual ? manualSlot : 0
+            manualSlotNumber = useManual ? manualSlot : 0,
+            qrValidated = qrValidated
         });
         EnsureQueueLoopRunning();
     }
@@ -565,14 +752,33 @@ public class PlcMainController : MonoBehaviour
         }
     }
 
-    public void PauseQueue() => _isQueuePaused = true;
-    public void ResumeQueue() => _isQueuePaused = false;
+    public void PauseQueue()
+    {
+        _isQueuePaused = true;
+        SyncScannerGate();
+    }
+
+    public void ResumeQueue()
+    {
+        _isQueuePaused = false;
+        SyncScannerGate();
+    }
 
     public void CancelCurrentAndClearQueue()
     {
+        _dispatchingCycle = false;
         CancelQrScanWait();
         _pendingTasks.Clear();
         _activeTask = null;
+        if (plcManager != null && plcManager.IsConnected)
+        {
+            plcManager.WriteMBit(Addresses.M_QrOk, false);
+            plcManager.WriteMBit(Addresses.M_Import, false);
+            plcManager.WriteMBit(Addresses.M_Export, false);
+            _lastKnownMStates[Addresses.M_QrOk] = false;
+            _lastKnownMStates[Addresses.M_Import] = false;
+            _lastKnownMStates[Addresses.M_Export] = false;
+        }
         NotifyQueueChanged();
     }
 
@@ -582,6 +788,8 @@ public class PlcMainController : MonoBehaviour
 
         while (enabled)
         {
+            SyncScannerGate();
+
             if (_isQueuePaused || _pendingTasks.Count == 0 || !IsSystemRunning || plcManager == null || !plcManager.IsConnected)
             {
                 yield return pollWait;
@@ -605,6 +813,7 @@ public class PlcMainController : MonoBehaviour
             QueueTask current = _pendingTasks.Dequeue();
             _activeTask = current;
             NotifyQueueChanged();
+            SyncScannerGate();
             OnTaskStarted?.Invoke(current);
 
             int runs = Mathf.Max(1, current.quantity);
@@ -619,6 +828,7 @@ public class PlcMainController : MonoBehaviour
                 }
 
                 if (qrScanner != null &&
+                    !current.qrValidated &&
                     current.sourceMode == QueueSourceMode.Auto &&
                     current.operation == QueueOperationType.Import)
                 {
@@ -654,8 +864,14 @@ public class PlcMainController : MonoBehaviour
                     }
                 }
 
-                if (!DispatchSingleCycle(current))
+                _dispatchingCycle = true;
+                SyncScannerGate();
+
+                bool dispatched = DispatchSingleCycle(current);
+                if (!dispatched)
                 {
+                    _dispatchingCycle = false;
+                    SyncScannerGate();
                     anyFailed = true;
                     break;
                 }
@@ -664,12 +880,22 @@ public class PlcMainController : MonoBehaviour
                 {
                     yield return StartCoroutine(WaitForQueueTaskCompletion(pollWait));
                 }
+
+                _dispatchingCycle = false;
+                SyncScannerGate();
             }
 
+            _dispatchingCycle = false;
             CancelQrScanWait();
+            if (current.operation == QueueOperationType.Import)
+            {
+                SetQrOkBit(false);
+            }
+
             QueueTask finished = current;
             _activeTask = null;
             NotifyQueueChanged();
+            SyncScannerGate();
 
             if (anyFailed) OnTaskFailed?.Invoke(finished, $"Task #{finished.taskId} failed.");
             else OnTaskCompleted?.Invoke(finished);
@@ -678,25 +904,58 @@ public class PlcMainController : MonoBehaviour
         _queueRoutine = null;
     }
 
+    private void SetOperationTriggerBits(bool isImport)
+    {
+        if (plcManager == null || !plcManager.IsConnected) return;
+
+        if (isImport)
+        {
+            plcManager.WriteMBit(Addresses.M_Export, false);
+            plcManager.WriteMBit(Addresses.M_QrOk, true);
+            _lastKnownMStates[Addresses.M_Export] = false;
+            _lastKnownMStates[Addresses.M_QrOk] = true;
+            plcManager.PulseMBit(Addresses.M_Import, pulseDuration);
+        }
+        else
+        {
+            plcManager.WriteMBit(Addresses.M_Import, false);
+            plcManager.WriteMBit(Addresses.M_QrOk, false);
+            _lastKnownMStates[Addresses.M_Import] = false;
+            _lastKnownMStates[Addresses.M_QrOk] = false;
+            plcManager.PulseMBit(Addresses.M_Export, pulseDuration);
+        }
+    }
+
     private bool DispatchSingleCycle(QueueTask task)
     {
         if (plcManager == null || !plcManager.IsConnected || !IsSystemRunning) return false;
         bool isImport = task.operation == QueueOperationType.Import;
+
+        if (isImport && task.manualSlotNumber >= 1 && task.manualSlotNumber <= 9)
+        {
+            int clampedSlot = Mathf.Clamp(task.manualSlotNumber, 1, 9);
+            WriteSelectedSlotRegister(task.manualShelfId, clampedSlot - slotIndexToPlcSlotOffset);
+            plcManager.WriteDeviceRegister(Addresses.D_SelectedShelf, task.manualShelfId);
+        }
 
         if (task.sourceMode == QueueSourceMode.ManualSlot)
         {
             int clampedSlot = Mathf.Clamp(task.manualSlotNumber, 1, 9);
             SetManualMode(true);
             SelectShelfAndSlotByIndex(task.manualShelfId, clampedSlot - slotIndexToPlcSlotOffset);
-            plcManager.WriteDeviceRegister(Addresses.D_SelectedSlot, clampedSlot);
+            WriteSelectedSlotRegister(task.manualShelfId, clampedSlot - slotIndexToPlcSlotOffset);
             plcManager.WriteDeviceRegister(Addresses.D_SelectedShelf, task.manualShelfId);
-            plcManager.PulseMBit(isImport ? Addresses.M_Import : Addresses.M_Export, pulseDuration);
+            SetOperationTriggerBits(isImport);
             return true;
         }
 
         if (!isImport && productExportManager != null)
         {
             SetManualMode(false);
+            plcManager.WriteMBit(Addresses.M_Import, false);
+            plcManager.WriteMBit(Addresses.M_QrOk, false);
+            _lastKnownMStates[Addresses.M_Import] = false;
+            _lastKnownMStates[Addresses.M_QrOk] = false;
             return productExportManager.ExportProduct(task.productId);
         }
 
@@ -705,32 +964,64 @@ public class PlcMainController : MonoBehaviour
 
     private IEnumerator WaitForQueueTaskCompletion(WaitForSeconds pollWait)
     {
-        float armTimeout = 1.5f;
+        float armTimeout = Mathf.Max(0.25f, busyArmTimeoutSeconds);
         float elapsed = 0f;
         bool sawBusy = false;
+        bool canReadBusy = false;
 
         while (elapsed < armTimeout && _activeTask.HasValue)
         {
-            if (plcManager.TryGetMonitoredMState(Addresses.M_Busy, out bool busy) && busy)
+            if (TryReadBusyState(out bool busy))
             {
-                sawBusy = true;
-                break;
+                canReadBusy = true;
+                if (busy)
+                {
+                    sawBusy = true;
+                    break;
+                }
             }
+
             elapsed += completionPollInterval;
             yield return pollWait;
         }
 
-        if (!sawBusy) yield break;
+        if (!sawBusy)
+        {
+            if (!canReadBusy && !_warnedMissingBusyWatch)
+            {
+                _warnedMissingBusyWatch = true;
+                Debug.LogWarning("[PlcMainController] M27 (Busy) is not readable/monitored; add it to monitoredMBits or expose TryReadMBit.", this);
+            }
+            else if (canReadBusy)
+            {
+                Debug.LogWarning("[PlcMainController] Did not observe M27 Busy ON after dispatch; check PLC interlocks.", this);
+            }
+            yield break;
+        }
 
         float totalElapsed = 0f;
         while (totalElapsed < maxWaitSecondsPerTask && _activeTask.HasValue)
         {
-            bool busy = plcManager.TryGetMonitoredMState(Addresses.M_Busy, out bool isBusy) && isBusy;
-            bool done = plcManager.TryGetMonitoredMState(Addresses.M_MotionDone, out bool isDone) && isDone;
-            if (!busy && done) break;
+            if (!TryReadBusyState(out bool busy))
+            {
+                totalElapsed += completionPollInterval;
+                yield return pollWait;
+                continue;
+            }
+
+            bool done = !requireMotionDoneBit ||
+                        (TryReadMonitoredOrDirectMState(Addresses.M_MotionDone, out bool isDone) && isDone);
+
+            if (!busy && done)
+                yield break;
 
             totalElapsed += completionPollInterval;
             yield return pollWait;
+        }
+
+        if (_activeTask.HasValue)
+        {
+            Debug.LogWarning($"[PlcMainController] Timed out waiting for M27 Busy to clear ({maxWaitSecondsPerTask}s).", this);
         }
     }
 
@@ -777,21 +1068,71 @@ public class PlcMainController : MonoBehaviour
         RefreshQueueUi();
     }
 
+    private string FormatQueueTaskLabel(QueueTask task, string statusLabel)
+    {
+        string action = task.operation == QueueOperationType.Import ? "Import" : "Export";
+        string qty = task.quantity > 1 ? $"{task.quantity} " : string.Empty;
+
+        string target;
+        if (!string.IsNullOrWhiteSpace(task.productId))
+        {
+            string code = task.productId.Trim();
+            if (ProductRegistry.Instance != null)
+            {
+                ProductBase product = ProductRegistry.Instance.GetProduct(code);
+                target = product != null && !string.IsNullOrWhiteSpace(product.productName)
+                    ? $"{code} ({product.productName.Trim()})"
+                    : code;
+            }
+            else
+            {
+                target = code;
+            }
+        }
+        else if (task.sourceMode == QueueSourceMode.ManualSlot && task.manualSlotNumber > 0)
+        {
+            target = $"Shelf {task.manualShelfId} / Slot {task.manualSlotNumber}";
+        }
+        else
+        {
+            target = "Auto";
+        }
+
+        return $"#{task.taskId} {action} {qty}{target} - {statusLabel}";
+    }
+
     private void RefreshQueueUi()
     {
         if (queueListText == null) return;
         _queueListBuilder.Clear();
-        if (_activeTask.HasValue) _queueListBuilder.AppendLine($"Task #{_activeTask.Value.taskId} - {processingStatusLabel}");
-        foreach (QueueTask pending in _pendingTasks) _queueListBuilder.AppendLine($"Task #{pending.taskId} - {waitingStatusLabel}");
+
+        if (_activeTask.HasValue)
+            _queueListBuilder.AppendLine(FormatQueueTaskLabel(_activeTask.Value, processingStatusLabel));
+
+        foreach (QueueTask pending in _pendingTasks)
+            _queueListBuilder.AppendLine(FormatQueueTaskLabel(pending, waitingStatusLabel));
+
         queueListText.text = _queueListBuilder.ToString().TrimEnd();
     }
 
     private void HandleConnected() { SyncScannerGate(); }
-    private void HandleDisconnected() { CancelQrScanWait(); jogController?.StopActiveJog(); PauseQueue(); SyncScannerGate(); }
+    private void HandleDisconnected()
+    {
+        _dispatchingCycle = false;
+        _lastKnownMStates.Clear();
+        CancelQrScanWait();
+        jogController?.StopActiveJog();
+        PauseQueue();
+        SyncScannerGate();
+    }
+
     private void ForwardSensorChanged(string label, string address, bool isActive) => OnSensorChanged?.Invoke(label, address, isActive);
 
     private void ForwardMBitChanged(string label, string address, bool isActive)
     {
+        if (!string.IsNullOrWhiteSpace(address))
+            _lastKnownMStates[address] = isActive;
+
         if (address == Addresses.M_Manual && isActive != _isManualMode)
         {
             _isManualMode = isActive;
@@ -801,20 +1142,25 @@ public class PlcMainController : MonoBehaviour
             OnAutoManualModeChanged?.Invoke(_isManualMode);
         }
 
+        if (address == Addresses.M_Busy)
+        {
+            SyncScannerGate();
+        }
+
         OnMBitChanged?.Invoke(label, address, isActive);
     }
 
     public bool StartAutoSequence(bool importMode)
     {
         if (plcManager == null || !plcManager.IsConnected || !IsSystemRunning) return false;
-        if (importMode && plcManager.TryGetMonitoredMState(Addresses.M_WarehouseFull, out bool isFull) && isFull)
+        if (importMode && TryReadMonitoredOrDirectMState(Addresses.M_WarehouseFull, out bool isFull) && isFull)
         {
             ShowWarning("Warehouse is full (M19 ON); cannot start Auto Import.");
             return false;
         }
 
         SetManualMode(false);
-        plcManager.PulseMBit(importMode ? Addresses.M_Import : Addresses.M_Export, pulseDuration);
+        SetOperationTriggerBits(importMode);
         return true;
     }
 }

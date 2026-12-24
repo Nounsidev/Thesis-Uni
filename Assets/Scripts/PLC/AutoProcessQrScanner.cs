@@ -60,12 +60,21 @@ public class AutoProcessQrScanner : MonoBehaviour
 
     [Header("Sensor & Run Gate")]
     [Tooltip("When true, pauses after decoding a QR code until the next product arrives at the sensor.")]
-    [SerializeField] private bool pauseAfterDetectInAutoMode = true;
-    [Tooltip("When true, only the conveyor arrival sensor rising edge (while running in Auto mode) arms scanning.")]
+    [SerializeField] private bool pauseAfterDetect = true;
+    [Tooltip("When true, only the conveyor arrival sensor rising edge (while running) arms scanning.")]
     [SerializeField] private bool triggerOnlyOnArrivalSensor = true;
     [Tooltip("Resume scanning on conveyor sensor rising edge when a new product arrives.")]
     [SerializeField] private bool rearmOnConveyorSensorRisingEdge = true;
-    [SerializeField] private string conveyorArrivalSensorAddress = PlcManager.PlcAddresses.X_Sensor1_Conveyor;
+    [Tooltip("Minimum seconds before the same QR code can be accepted again.")]
+    [SerializeField, Min(0f)] private float duplicateCodeCooldownSeconds = 3.0f;
+    [Tooltip("Minimum seconds after a detection before any new scan can be accepted (prevents double-fires).")]
+    [SerializeField, Min(0f)] private float postDetectCooldownSeconds = 1.5f;
+    private string conveyorArrivalSensorAddress = PlcManager.PlcAddresses.X_Sensor2_Conveyor;
+
+    [Header("Diagnostics")]
+    [SerializeField] private bool debugLogs = false;
+    [SerializeField] private bool enableRunStopDiagnostics = true;
+    [SerializeField, Min(0.25f)] private float stoppedLogIntervalSeconds = 1.5f;
 
     [Header("QR Crop & Pre-Inference")]
     [SerializeField, Range(1.0f, 1.6f)] private float qrBorderPadding = 1.15f;
@@ -93,6 +102,13 @@ public class AutoProcessQrScanner : MonoBehaviour
     public event Action<bool> OnProcessingPausedChanged;
 
     private float scanTimer;
+    private float lastStoppedLogTime = -999f;
+    private float lastPausedLogTime = -999f;
+    private float lastAcceptedScanTime = -999f;
+    private float lastSameCodeTime = -999f;
+    private bool? lastLoggedSystemRunning;
+    private bool? lastLoggedMRun;
+
     private int scanCount;
     private int consecutiveMisses;
     private string lastScannedCode = string.Empty;
@@ -174,11 +190,12 @@ public class AutoProcessQrScanner : MonoBehaviour
         if (plcManager != null)
         {
             plcManager.OnSensorChanged += HandleSensorChanged;
-            if (plcManager.TryGetSensorState(conveyorArrivalSensorAddress, out bool initialSensorState))
-            {
-                lastArrivalSensorState = initialSensorState;
-            }
+            plcManager.OnPlcConnected += HandlePlcConnected;
+            plcManager.OnPlcDisconnected += HandlePlcDisconnected;
+            SyncArrivalSensorState("Awake");
         }
+
+        LogRunAndStopState("Awake", "Initial scanner state");
     }
 
     private void Start()
@@ -194,15 +211,59 @@ public class AutoProcessQrScanner : MonoBehaviour
     private void OnDestroy()
     {
         isDestroyed = true;
+        LogRunAndStopState("OnDestroy", "Scanner destroyed");
         StopDecodeWorker();
 
         if (isCamAvailable && cameraTexture != null && cameraTexture.isPlaying)
             cameraTexture.Stop();
 
         if (plcManager != null)
+        {
             plcManager.OnSensorChanged -= HandleSensorChanged;
+            plcManager.OnPlcConnected -= HandlePlcConnected;
+            plcManager.OnPlcDisconnected -= HandlePlcDisconnected;
+        }
 
         CleanupSentis();
+    }
+
+    private void HandlePlcConnected()
+    {
+        SyncArrivalSensorState("OnPlcConnected");
+        LogRunAndStopState("OnPlcConnected", "PLC connected");
+
+        if (lastArrivalSensorState && (rearmOnConveyorSensorRisingEdge || triggerOnlyOnArrivalSensor) && IsSystemRunning())
+        {
+            NotifyNextProductArrived();
+        }
+    }
+
+    private void HandlePlcDisconnected()
+    {
+        lastArrivalSensorState = false;
+        ClearPendingDecodeState();
+        LogRunAndStopState("OnPlcDisconnected", "PLC disconnected");
+        SetProcessingPaused(true, "PLC disconnected - scanner paused.");
+    }
+
+    private void SyncArrivalSensorState(string source)
+    {
+        if (plcManager == null || string.IsNullOrWhiteSpace(conveyorArrivalSensorAddress))
+            return;
+
+        if (plcManager.TryGetSensorState(conveyorArrivalSensorAddress, out bool sensorState))
+        {
+            lastArrivalSensorState = sensorState;
+            LogDebug(
+                $"[AutoProcessQrScanner] ({source}) Sensor state for '{conveyorArrivalSensorAddress}': {sensorState}"
+            );
+        }
+        else
+        {
+            LogDebug(
+                $"[AutoProcessQrScanner] ({source}) Sensor state lookup failed for '{conveyorArrivalSensorAddress}'; default={lastArrivalSensorState}"
+            );
+        }
     }
 
     public void SetUpCamera()
@@ -212,7 +273,7 @@ public class AutoProcessQrScanner : MonoBehaviour
         {
             isCamAvailable = false;
             UpdateStatusText("No Camera Available");
-            Debug.LogWarning("No Camera Available");
+            LogDebugWarning("No Camera Available");
             return;
         }
 
@@ -305,18 +366,45 @@ public class AutoProcessQrScanner : MonoBehaviour
     {
         DrainDecodedQueue();
 
-        if (!isCamAvailable || cameraTexture == null || !cameraTexture.isPlaying) return;
+        if (!isCamAvailable || cameraTexture == null || !cameraTexture.isPlaying)
+        {
+            if (Time.unscaledTime - lastStoppedLogTime >= stoppedLogIntervalSeconds)
+            {
+                lastStoppedLogTime = Time.unscaledTime;
+                LogDebugWarning(
+                    $"[AutoProcessQrScanner] Camera not available or not playing " +
+                    $"(avail={isCamAvailable}, texNull={cameraTexture == null}, playing={(cameraTexture != null && cameraTexture.isPlaying)})."
+                );
+            }
+            return;
+        }
 
-        if (!IsSystemRunning())
+        bool systemRunning = IsSystemRunning();
+        TrackRunStateChanges(systemRunning);
+
+        if (!systemRunning)
         {
             if (!isProcessingPaused)
             {
                 SetProcessingPaused(true, "Scanner paused (system stopped).");
             }
+            else if (enableRunStopDiagnostics && Time.unscaledTime - lastStoppedLogTime >= stoppedLogIntervalSeconds)
+            {
+                lastStoppedLogTime = Time.unscaledTime;
+                LogRunAndStopState("Update", "Process stopped - skipping frame processing");
+            }
             return;
         }
 
-        if (isProcessingPaused) return;
+        if (isProcessingPaused)
+        {
+            if (enableRunStopDiagnostics && Time.unscaledTime - lastPausedLogTime >= stoppedLogIntervalSeconds)
+            {
+                lastPausedLogTime = Time.unscaledTime;
+                LogRunAndStopState("Update", "Scanner is paused - skipping frame processing");
+            }
+            return;
+        }
 
         scanTimer += Time.deltaTime;
         if (scanTimer < scanInterval) return;
@@ -338,6 +426,9 @@ public class AutoProcessQrScanner : MonoBehaviour
             return;
 
         if (!forceScan && (!IsSystemRunning() || isProcessingPaused))
+            return;
+
+        if (!forceScan && (Time.unscaledTime - lastAcceptedScanTime) < postDetectCooldownSeconds)
             return;
 
         int width = cameraTexture.width;
@@ -393,6 +484,9 @@ public class AutoProcessQrScanner : MonoBehaviour
 
             if (!string.IsNullOrWhiteSpace(payload.Text))
             {
+                if (isProcessingPaused)
+                    continue;
+
                 consecutiveMisses = 0;
                 ProcessScanResult(payload.Text);
             }
@@ -405,29 +499,49 @@ public class AutoProcessQrScanner : MonoBehaviour
 
     private void ProcessScanResult(string rawText)
     {
+        LogDebug($"Decoded QR Code ({scanMode}): {rawText}");
         if (string.IsNullOrWhiteSpace(rawText))
             return;
 
-        string code = rawText.Trim();
-        if (string.Equals(code, lastScannedCode, StringComparison.Ordinal))
+        float now = Time.unscaledTime;
+        if ((now - lastAcceptedScanTime) < postDetectCooldownSeconds)
+        {
+            LogDebug($"Ignored scan during post-detect cooldown ({now - lastAcceptedScanTime:F2}s < {postDetectCooldownSeconds:F2}s).");
             return;
+        }
+
+        string code = rawText.Trim();
+        if (string.Equals(code, lastScannedCode, StringComparison.Ordinal) &&
+            (now - lastSameCodeTime) < duplicateCodeCooldownSeconds)
+        {
+            LogDebug($"Ignored duplicate QR code '{code}' within cooldown.");
+            return;
+        }
 
         lastScannedCode = code;
+        lastSameCodeTime = now;
+        lastAcceptedScanTime = now;
 
-        Debug.Log($"Scanned QR Code ({scanMode}): {code}");
+        // Immediately close pending queue & pause before invoking callbacks so a queued frame can't double-fire
+        ClearPendingDecodeState();
+        if (pauseAfterDetect)
+        {
+            SetProcessingPaused(true, $"Detected '{code}' - waiting for next arrival sensor.");
+        }
+
+        LogDebug($"Scanned QR Code ({scanMode}): {code}");
         if (resultText != null) resultText.text = code;
 
         StorageItem scannedItem = ItemReader.ParseItemCode(code);
         TransactionManager.Instance?.RecordTransaction(scannedItem, TransactionActionType.IN);
         LogManager.Instance?.LogEvent(LogCategory.QRScanner_Event, $"Scanned QR Code: {code}");
-        productSorting?.SortItem(scannedItem);
-        OnProductQrScanned?.Invoke(code, scannedItem);
 
-        if (pauseAfterDetectInAutoMode && IsInAutoMode())
+        if (IsInAutoMode())
         {
-            ClearPendingDecodeState();
-            SetProcessingPaused(true, $"Detected '{code}' - waiting for next arrival sensor.");
+            productSorting?.SortItem(scannedItem);
         }
+
+        OnProductQrScanned?.Invoke(code, scannedItem);
     }
     #endregion
 
@@ -548,18 +662,19 @@ public class AutoProcessQrScanner : MonoBehaviour
             }
         }
 
+        byte[] snapshot = new byte[dstGray.Length];
+        Buffer.BlockCopy(dstGray, 0, snapshot, 0, dstGray.Length);
+
         bool allowRetry = consecutiveMisses >= consecutiveMissesBeforeRetry;
         SubmitMailboxJob(new DecodeJob
         {
             Kind = jobKind,
-            GrayBuffer = dstGray,
+            GrayBuffer = snapshot,
             Width = paddedRes,
             Height = paddedRes,
             AllowRetryTryHarder = allowRetry
         });
 
-        // Fallback note: when using Both_Fallback, let the main loop drain queued results
-        // or call RequestModel2Readback on subsequent ticks so two GPU readbacks don't race.
         _ = onDecoded;
     }
 
@@ -723,10 +838,13 @@ public class AutoProcessQrScanner : MonoBehaviour
         byte[] dst = probeGraySlots[probeSlotIndex];
         ConvertColor32ToGray(pixels, dst, len);
 
+        byte[] snapshot = new byte[len];
+        Buffer.BlockCopy(dst, 0, snapshot, 0, len);
+
         SubmitMailboxJob(new DecodeJob
         {
             Kind = DecodeJobKind.FullFrameProbe,
-            GrayBuffer = dst,
+            GrayBuffer = snapshot,
             Width = width,
             Height = height,
             AllowRetryTryHarder = false
@@ -743,10 +861,13 @@ public class AutoProcessQrScanner : MonoBehaviour
         byte[] dst = srGraySlots[srSlotIndex];
         ConvertColor32ToGray(pixels, dst, len);
 
+        byte[] snapshot = new byte[len];
+        Buffer.BlockCopy(dst, 0, snapshot, 0, len);
+
         SubmitMailboxJob(new DecodeJob
         {
             Kind = DecodeJobKind.RawCamera,
-            GrayBuffer = dst,
+            GrayBuffer = snapshot,
             Width = width,
             Height = height,
             AllowRetryTryHarder = consecutiveMisses >= consecutiveMissesBeforeRetry
@@ -816,57 +937,116 @@ public class AutoProcessQrScanner : MonoBehaviour
         if (!canScan)
         {
             ClearPendingDecodeState();
+            LogRunAndStopState("SetControllerGate", $"Gate closed: {reason}");
             SetProcessingPaused(true, reason);
             return;
         }
 
-        if (triggerOnlyOnArrivalSensor)
-        {
-            SetProcessingPaused(true, string.IsNullOrWhiteSpace(reason)
-                ? "Waiting for product at arrival sensor."
-                : reason);
-        }
-        else
-        {
-            lastScannedCode = string.Empty;
-            consecutiveMisses = 0;
-            SetProcessingPaused(false, string.IsNullOrWhiteSpace(reason) ? "Ready to scan." : reason);
-        }
+        consecutiveMisses = 0;
+        SetProcessingPaused(false, string.IsNullOrWhiteSpace(reason) ? "Ready to scan." : reason);
     }
 
     public void NotifyNextProductArrived()
     {
         if (!IsSystemRunning())
         {
+            LogRunAndStopState("NotifyNextProductArrived", "Blocked because IsSystemRunning() is false");
             SetProcessingPaused(true, "Product arrived while system stopped.");
             return;
         }
 
-        if (!IsInAutoMode())
-        {
-            SetProcessingPaused(true, "Product arrived while in Manual mode.");
-            return;
-        }
-
         lastScannedCode = string.Empty;
+        lastSameCodeTime = -999f;
         consecutiveMisses = 0;
         ClearPendingDecodeState();
         scanTimer = scanInterval;
+        LogRunAndStopState("NotifyNextProductArrived", "Rearmed for next product");
         SetProcessingPaused(false, "Product arrived - scanning.");
+    }
+
+    private bool TryReadMonitoredMStateSafe(string mAddress, out bool state)
+    {
+        state = false;
+        return plcManager != null && plcManager.TryGetMonitoredMState(mAddress, out state);
     }
 
     private void HandleSensorChanged(string label, string address, bool isActive)
     {
-        if (string.IsNullOrWhiteSpace(conveyorArrivalSensorAddress)) return;
-        if (!string.Equals(address, conveyorArrivalSensorAddress, StringComparison.OrdinalIgnoreCase)) return;
+        bool addressMatches =
+            !string.IsNullOrWhiteSpace(conveyorArrivalSensorAddress) &&
+            string.Equals(address, conveyorArrivalSensorAddress, StringComparison.OrdinalIgnoreCase);
 
         bool risingEdge = isActive && !lastArrivalSensorState;
+        bool willRearm = risingEdge && rearmOnConveyorSensorRisingEdge;
+
+        bool hasMRun = TryReadMonitoredMStateSafe(PlcManager.PlcAddresses.M_Run, out bool mRun);
+        bool? ctrlRun = plcMainController != null ? plcMainController.IsSystemRunning : (bool?)null;
+
+        LogDebug(
+            $"[AutoProcessQrScanner] OnSensorChanged | label='{label}' addr='{address}' expected='{conveyorArrivalSensorAddress}' " +
+            $"match={addressMatches} isActive={isActive} prevState={lastArrivalSensorState} risingEdge={risingEdge} " +
+            $"willRearm={willRearm} running={IsSystemRunning()} ctrlRunning={(ctrlRun.HasValue ? ctrlRun.Value.ToString() : "null")} " +
+            $"mRun={(hasMRun ? mRun.ToString() : "n/a")} auto={IsInAutoMode()} paused={isProcessingPaused}"
+        );
+
+        if (!addressMatches) return;
+
         lastArrivalSensorState = isActive;
 
-        if (risingEdge && (rearmOnConveyorSensorRisingEdge || triggerOnlyOnArrivalSensor))
+        if (willRearm)
         {
             NotifyNextProductArrived();
         }
+    }
+
+    private void TrackRunStateChanges(bool currentSystemRunning)
+    {
+        bool hasMRun = TryReadMonitoredMStateSafe(PlcManager.PlcAddresses.M_Run, out bool mRun);
+        bool? currentMRun = hasMRun ? mRun : (bool?)null;
+
+        if (lastLoggedSystemRunning.HasValue && lastLoggedSystemRunning.Value != currentSystemRunning)
+        {
+            string transition = currentSystemRunning ? "STARTED / RESUMED" : "STOPPED";
+            LogRunAndStopState("RunTransition", $"Process {transition} (prev={lastLoggedSystemRunning.Value}, now={currentSystemRunning})");
+        }
+        else if (enableRunStopDiagnostics && lastLoggedMRun != currentMRun)
+        {
+            LogRunAndStopState("M_RunTransition", $"M2 state changed from {(lastLoggedMRun.HasValue ? lastLoggedMRun.Value.ToString() : "null")} to {(currentMRun.HasValue ? currentMRun.Value.ToString() : "null")}");
+        }
+
+        lastLoggedSystemRunning = currentSystemRunning;
+        lastLoggedMRun = currentMRun;
+    }
+
+    private void LogRunAndStopState(string source, string reason = null)
+    {
+        if (!enableRunStopDiagnostics || !debugLogs) return;
+
+        bool plcConnected = plcManager != null && plcManager.IsConnected;
+        bool hasMRun = TryReadMonitoredMStateSafe(PlcManager.PlcAddresses.M_Run, out bool mRun);
+        bool hasMAuto = TryReadMonitoredMStateSafe(PlcManager.PlcAddresses.M_Auto, out bool mAuto);
+        bool? ctrlRunning = plcMainController != null ? plcMainController.IsSystemRunning : (bool?)null;
+        bool? ctrlManual = plcMainController != null ? plcMainController.IsManualMode : (bool?)null;
+        bool? ctrlStopped = plcMainController != null ? plcMainController.IsMasterStopped : (bool?)null;
+        bool effectiveRunning = IsSystemRunning();
+
+        Debug.Log(
+            $"[AutoProcessQrScanner] [{source}] effectiveRunning={effectiveRunning} paused={isProcessingPaused} " +
+            $"plcConnected={plcConnected} mRun={(hasMRun ? mRun.ToString() : "n/a")} mAuto={(hasMAuto ? mAuto.ToString() : "n/a")} " +
+            $"ctrlRunning={(ctrlRunning.HasValue ? ctrlRunning.Value.ToString() : "null")} " +
+            $"ctrlManual={(ctrlManual.HasValue ? ctrlManual.Value.ToString() : "null")} " +
+            $"ctrlStopped={(ctrlStopped.HasValue ? ctrlStopped.Value.ToString() : "null")} | {reason}"
+        );
+    }
+
+    private void LogDebug(string message)
+    {
+        if (debugLogs) Debug.Log(message);
+    }
+
+    private void LogDebugWarning(string message)
+    {
+        if (debugLogs) Debug.LogWarning(message);
     }
 
     private bool IsSystemRunning()
@@ -875,7 +1055,7 @@ public class AutoProcessQrScanner : MonoBehaviour
             return plcMainController.IsSystemRunning;
 
         if (plcManager != null && plcManager.IsConnected &&
-            plcManager.TryGetMonitoredMState(PlcManager.PlcAddresses.M_Run, out bool isRun))
+            TryReadMonitoredMStateSafe(PlcManager.PlcAddresses.M_Run, out bool isRun))
             return isRun;
 
         return true;
@@ -887,7 +1067,7 @@ public class AutoProcessQrScanner : MonoBehaviour
             return !plcMainController.IsManualMode;
 
         if (plcManager != null && plcManager.IsConnected &&
-            plcManager.TryGetMonitoredMState(PlcManager.PlcAddresses.M_Auto, out bool isAuto))
+            TryReadMonitoredMStateSafe(PlcManager.PlcAddresses.M_Auto, out bool isAuto))
             return isAuto;
 
         return true;
@@ -903,6 +1083,7 @@ public class AutoProcessQrScanner : MonoBehaviour
 
         isProcessingPaused = paused;
         UpdateStatusText(reason);
+        LogRunAndStopState("SetProcessingPaused", $"paused={paused} | {reason}");
         OnProcessingPausedChanged?.Invoke(isProcessingPaused);
     }
 

@@ -8,9 +8,18 @@ namespace SmartWarehouse.Inventory
 
     public class ProductSorting : MonoBehaviour
     {
-        [SerializeField] int expiryThreshold;
-        [SerializeField] ActiveLayout[] activeLayouts;
-        [SerializeField] bool allowNonEmptyFallback = false;
+        [SerializeField] private int expiryThreshold;
+        [SerializeField] private ActiveLayout[] activeLayouts;
+        [SerializeField] private bool allowNonEmptyFallback = false;
+        [SerializeField] private PlcMainController plcMainController;
+        [SerializeField] private bool enqueueImportTaskOnSort = true;
+        [SerializeField] private bool debugLogs = true;
+
+        private void Awake()
+        {
+            if (plcMainController == null)
+                plcMainController = FindAnyObjectByType<PlcMainController>();
+        }
 
         public void SortItem(StorageItem storageItem)
         {
@@ -41,12 +50,35 @@ namespace SmartWarehouse.Inventory
                 return;
             }
 
+            int plcSlotNumber = stockSlot.slotIndex + 1; // 0-based Unity -> 1-based PLC D17
+            LogInfo($"Selected Shelf {shelfData.shelfId}, slot {stockSlot.slotIndex} (D17={plcSlotNumber}) for item '{storageItem.itemId}'.");
+
             for (int i = 0; i < activeLayouts.Length; i++)
             {
                 if (activeLayouts[i] == null) continue;
-                Debug.Log($"Shelf {shelfData.shelfId}, slot {stockSlot.slotIndex}.", this);
                 activeLayouts[i].AddToWarehouse(storageItem, shelfData.shelfId, stockSlot.slotIndex);
             }
+
+            if (enqueueImportTaskOnSort)
+            {
+                if (plcMainController == null)
+                    plcMainController = FindAnyObjectByType<PlcMainController>();
+
+                if (plcMainController != null)
+                {
+                    plcMainController.EnqueueAutoImportTask(shelfData.shelfId, plcSlotNumber, storageItem.itemId);
+                }
+                else
+                {
+                    Debug.LogWarning($"[ProductSorting] Skipped queuing import task for item '{storageItem.itemId}': PlcMainController not found.", this);
+                }
+            }
+        }
+
+        private void LogInfo(string message)
+        {
+            if (debugLogs)
+                Debug.Log($"[ProductSorting] {message}", this);
         }
 
         private CustomShelfData FindBestShelf(StorageItem storageItem)

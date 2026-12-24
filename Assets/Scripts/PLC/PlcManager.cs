@@ -189,6 +189,7 @@ public class PlcManager : MonoBehaviour
         new BitWatch { label = "Run_M2", address = PlcAddresses.M_Run },
         new BitWatch { label = "Auto_M3", address = PlcAddresses.M_Auto },
         new BitWatch { label = "Manual_M4", address = PlcAddresses.M_Manual },
+        new BitWatch { label = "Busy_M27", address = PlcAddresses.M_Busy },
     };
 
     [Header("Monitored D Registers (Motion / Steps)")]
@@ -422,7 +423,7 @@ public class PlcManager : MonoBehaviour
         if (response == "OK")
         {
             _registerCache[deviceCode] = value;
-            Debug.Log($"Set {deviceCode} = {value}");
+            //Debug.Log($"Set {deviceCode} = {value}");
         }
         else
         {
@@ -443,29 +444,33 @@ public class PlcManager : MonoBehaviour
 
     public bool TryGetSensorState(string xAddress, out bool state)
     {
-        if (_sensorIndex.TryGetValue(xAddress, out int idx))
+        state = false;
+        if (string.IsNullOrWhiteSpace(xAddress)) return false;
+        if (_sensorIndex.TryGetValue(xAddress, out int idx) && idx >= 0 && idx < sensors.Count)
         {
             state = sensors[idx].currentState;
             return true;
         }
-        state = false;
         return false;
     }
 
     public bool TryGetMonitoredMState(string mAddress, out bool state)
     {
-        if (_mBitIndex.TryGetValue(mAddress, out int idx))
+        state = false;
+        if (string.IsNullOrWhiteSpace(mAddress)) return false;
+        if (_mBitIndex.TryGetValue(mAddress, out int idx) && idx >= 0 && idx < monitoredMBits.Count)
         {
             state = monitoredMBits[idx].currentState;
             return true;
         }
-        state = false;
         return false;
     }
 
     public bool TryGetRegisterValue(string dAddress, out int value)
     {
-        if (_registerIndex.TryGetValue(dAddress, out int idx))
+        value = 0;
+        if (string.IsNullOrWhiteSpace(dAddress)) return false;
+        if (_registerIndex.TryGetValue(dAddress, out int idx) && idx >= 0 && idx < monitoredRegisters.Count)
         {
             value = monitoredRegisters[idx].currentValue;
             return true;
@@ -477,6 +482,12 @@ public class PlcManager : MonoBehaviour
     {
         if (!isConnected || string.IsNullOrWhiteSpace(mAddress)) return;
         WriteDeviceRegister(mAddress, active ? 1 : 0);
+    }
+
+    public void WriteDRegister(string dAddress, int value)
+    {
+        if (!isConnected || string.IsNullOrWhiteSpace(dAddress)) return;
+        WriteDeviceRegister(dAddress, value);
     }
 
     public void PulseMBit(string mAddress, float holdSeconds = 0.1f)

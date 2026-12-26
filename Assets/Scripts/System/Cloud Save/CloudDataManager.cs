@@ -39,7 +39,17 @@ public static class CloudDataManager
                 await ProductRegistry.Instance.InitializeRegistryAsync();
 
             IsDataLoaded = true;
-            OnDataLoaded?.Invoke(layoutData);
+            if (OnDataLoaded != null)
+                OnDataLoaded.Invoke(layoutData);
+
+            if (LogManager.Instance != null)
+                LogManager.Instance.LogEvent(LogCategory.SYSTEM_Event, "Initial cloud data loaded successfully.");
+        }
+        catch (Exception ex)
+        {
+            if (LogManager.Instance != null)
+                LogManager.Instance.LogEvent(LogCategory.SYSTEM_Error, $"Failed to load initial cloud data: {ex.Message}");
+            throw;
         }
         finally
         {

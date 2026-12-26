@@ -200,7 +200,7 @@ public class ActiveLayout : WarehouseLayoutBase
         shelfUI.OnRowSlotSelected += HandleSlotSelectedForController;
 
         int slotCount = shelfUI.GetComponentsInChildren<StockSlotUIElement>(true).Length;
-        Debug.Log($"[ActiveLayout] Bound row event for {slotCount} slot elements on Shelf {shelfUI.ShelfId} to PlcMainController.");
+        //Debug.Log($"[ActiveLayout] Bound row event for {slotCount} slot elements on Shelf {shelfUI.ShelfId} to PlcMainController.");
     }
 
     private void UnsubscribeAllShelfSlots()

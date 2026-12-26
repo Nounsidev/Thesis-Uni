@@ -274,6 +274,10 @@ public class AutoProcessQrScanner : MonoBehaviour
             isCamAvailable = false;
             UpdateStatusText("No Camera Available");
             LogDebugWarning("No Camera Available");
+            if (LogManager.Instance != null)
+            {
+                LogManager.Instance.LogEvent(LogCategory.QRScanner_Error, "Camera initialization failed: no camera available.");
+            }
             return;
         }
 
@@ -292,7 +296,10 @@ public class AutoProcessQrScanner : MonoBehaviour
             ? "Camera active - waiting for arrival sensor."
             : "Camera active.");
 
-        LogManager.Instance.LogEvent(LogCategory.QRScanner_Event, "Camera initialized successfully.");
+        if (LogManager.Instance != null)
+        {
+            LogManager.Instance.LogEvent(LogCategory.QRScanner_Event, "Camera initialized successfully.");
+        }
     }
 
     private void StartDecodeWorker()
@@ -488,7 +495,7 @@ public class AutoProcessQrScanner : MonoBehaviour
                     continue;
 
                 consecutiveMisses = 0;
-                ProcessScanResult(payload.Text);
+                ProcessScanResult(payload.Text, payload.Kind);
             }
             else if (payload.Kind != DecodeJobKind.FullFrameProbe)
             {
@@ -497,9 +504,9 @@ public class AutoProcessQrScanner : MonoBehaviour
         }
     }
 
-    private void ProcessScanResult(string rawText)
+    private void ProcessScanResult(string rawText, DecodeJobKind sourceKind)
     {
-        LogDebug($"Decoded QR Code ({scanMode}): {rawText}");
+        LogDebug($"Decoded QR Code ({scanMode} / {sourceKind}): {rawText}");
         if (string.IsNullOrWhiteSpace(rawText))
             return;
 
@@ -533,15 +540,26 @@ public class AutoProcessQrScanner : MonoBehaviour
         if (resultText != null) resultText.text = code;
 
         StorageItem scannedItem = ItemReader.ParseItemCode(code);
-        TransactionManager.Instance?.RecordTransaction(scannedItem, TransactionActionType.IN);
-        LogManager.Instance?.LogEvent(LogCategory.QRScanner_Event, $"Scanned QR Code: {code}");
-
-        if (IsInAutoMode())
+        if (TransactionManager.Instance != null)
         {
-            productSorting?.SortItem(scannedItem);
+            TransactionManager.Instance.RecordTransaction(scannedItem, TransactionActionType.IN);
+        }
+        if (LogManager.Instance != null)
+        {
+            LogManager.Instance.LogEvent(
+                LogCategory.QRScanner_Event,
+                $"Detected QR Code: {code} (source={sourceKind}, mode={scanMode}, auto={IsInAutoMode()}).");
         }
 
-        OnProductQrScanned?.Invoke(code, scannedItem);
+        if (IsInAutoMode() && productSorting != null)
+        {
+            productSorting.SortItem(scannedItem);
+        }
+
+        if (OnProductQrScanned != null)
+        {
+            OnProductQrScanned.Invoke(code, scannedItem);
+        }
     }
     #endregion
 
@@ -561,7 +579,7 @@ public class AutoProcessQrScanner : MonoBehaviour
     {
         if (worker == null || hrRT == null)
         {
-            onDecoded?.Invoke(null);
+            if (onDecoded != null) onDecoded.Invoke(null);
             return;
         }
 
@@ -577,7 +595,7 @@ public class AutoProcessQrScanner : MonoBehaviour
 
         if (reusableInputTensor == null || reusableInputTensor.shape != inputTensorShape)
         {
-            reusableInputTensor?.Dispose();
+            if (reusableInputTensor != null) reusableInputTensor.Dispose();
             inputTensorShape = new TensorShape(1, 3, inputRes, inputRes);
             reusableInputTensor = new Tensor<float>(inputTensorShape);
         }
@@ -626,14 +644,14 @@ public class AutoProcessQrScanner : MonoBehaviour
     {
         if (request.hasError || !request.done)
         {
-            onDecoded?.Invoke(null);
+            if (onDecoded != null) onDecoded.Invoke(null);
             return;
         }
 
         NativeArray<Color32> rawData = request.GetData<Color32>();
         if (!rawData.IsCreated || rawData.Length == 0)
         {
-            onDecoded?.Invoke(null);
+            if (onDecoded != null) onDecoded.Invoke(null);
             return;
         }
 
@@ -641,7 +659,7 @@ public class AutoProcessQrScanner : MonoBehaviour
         int copyRes = Math.Min(outputRes, rawSide);
         if (copyRes <= 0 || rawData.Length < copyRes * copyRes)
         {
-            onDecoded?.Invoke(null);
+            if (onDecoded != null) onDecoded.Invoke(null);
             return;
         }
 
@@ -737,14 +755,14 @@ public class AutoProcessQrScanner : MonoBehaviour
 
     private void CleanupSentis()
     {
-        reusableInputTensor?.Dispose();
+        if (reusableInputTensor != null) reusableInputTensor.Dispose();
         reusableInputTensor = null;
 
         readbackInFlight1 = false;
         readbackInFlight2 = false;
 
-        worker1?.Dispose();
-        worker2?.Dispose();
+        if (worker1 != null) worker1.Dispose();
+        if (worker2 != null) worker2.Dispose();
 
         if (lrRT1 != null) { lrRT1.Release(); Destroy(lrRT1); lrRT1 = null; }
         if (denoisedLrRT1 != null) { denoisedLrRT1.Release(); Destroy(denoisedLrRT1); denoisedLrRT1 = null; }
@@ -801,10 +819,11 @@ public class AutoProcessQrScanner : MonoBehaviour
                 result = retryReader.Decode(source);
             }
 
+            string decodedText = result != null ? result.Text : null;
             DecodedPayload payload = new DecodedPayload
             {
                 Kind = job.Kind,
-                Text = result?.Text
+                Text = decodedText
             };
 
             if (job.Kind == DecodeJobKind.FullFrameProbe && result != null &&
@@ -1084,7 +1103,10 @@ public class AutoProcessQrScanner : MonoBehaviour
         isProcessingPaused = paused;
         UpdateStatusText(reason);
         LogRunAndStopState("SetProcessingPaused", $"paused={paused} | {reason}");
-        OnProcessingPausedChanged?.Invoke(isProcessingPaused);
+        if (OnProcessingPausedChanged != null)
+        {
+            OnProcessingPausedChanged.Invoke(isProcessingPaused);
+        }
     }
 
     private void UpdateStatusText(string message)

@@ -26,9 +26,16 @@ namespace SmartWarehouse.Inventory
 
         private void Awake()
         {
-            
             Instance = this;
             localCatalogPath = Path.Combine(Application.persistentDataPath, "product_catalog.json");
+        }
+
+        private void LogCatalogEvent(LogCategory category, string message)
+        {
+            if (LogManager.Instance != null)
+            {
+                LogManager.Instance.LogEvent(category, message);
+            }
         }
 
         /// <summary>
@@ -91,38 +98,43 @@ namespace SmartWarehouse.Inventory
         /// </summary>
         public async void AddAndSyncNewProduct(ProductBase newProduct)
         {
-            
-
             if (newProduct == null || string.IsNullOrEmpty(newProduct.customCode)) return;
             LoadingIcon.Instance.Show();
             string key = newProduct.customCode.ToUpper();
 
             int existingIndex = catalogContainer.products.FindIndex(p => p.customCode.ToUpper() == key);
-            if (existingIndex >= 0)
+            bool isUpdate = existingIndex >= 0;
+            string actionLabel = isUpdate ? "updated" : "created";
+
+            if (isUpdate)
             {
                 catalogContainer.products[existingIndex] = newProduct;
             }
             else
             {
-                //Debug.Log("NEW PRODUCT");
                 catalogContainer.products.Add(newProduct);
             }
 
             RebuildDictionary();
             SaveCatalogLocally();
 
+            LogCatalogEvent(
+                LogCategory.SYSTEM_Event,
+                $"Product '{key}' ({newProduct.productName}) {actionLabel} locally.");
+
             // Push updated container JSON up to the server
             try
             {
-                //Debug.Log(catalogContainer.products[0].productName);
                 await CloudFileSaving.SaveDataAsync(Key.Catalog, catalogContainer);
-                //Debug.Log($"[ProductRegistry] Product '{newProduct.customCode}' saved locally and synced to cloud.");
-                LogManager.Instance.LogEvent(LogCategory.SYSTEM_Event ,$"Product '{newProduct.customCode}' added/updated and synced to cloud.");
+                LogCatalogEvent(
+                    LogCategory.SYSTEM_Event,
+                    $"Product '{key}' {actionLabel} and synced to cloud.");
             }
-            catch 
+            catch (System.Exception ex)
             {
-                //Debug.LogError($"[ProductRegistry] Failed to sync product catalog container to cloud: {ex.Message}");
-                LogManager.Instance.LogEvent(LogCategory.SYSTEM_Error, $"Product '{newProduct.customCode}' failed to sync to cloud.");
+                LogCatalogEvent(
+                    LogCategory.SYSTEM_Error,
+                    $"Product '{key}' {actionLabel} locally, but failed to sync to cloud: {ex.Message}");
             }
 
             LoadingIcon.Instance.Hide();
@@ -134,7 +146,7 @@ namespace SmartWarehouse.Inventory
         public async void DeleteProduct(string customCode)
         {
             if (string.IsNullOrEmpty(customCode)) return;
-            
+
             LoadingIcon.Instance.Show();
 
             string key = customCode.ToUpper();
@@ -155,17 +167,23 @@ namespace SmartWarehouse.Inventory
                 RebuildDictionary();
                 SaveCatalogLocally();
 
+                LogCatalogEvent(
+                    LogCategory.SYSTEM_Event,
+                    $"Product '{key}' ({productToRemove.productName}) deleted locally.");
+
                 // Sync updated container to cloud save
                 try
                 {
                     await CloudFileSaving.SaveDataAsync(Key.Catalog, catalogContainer);
-                    //Debug.Log($"[ProductRegistry] Product '{key}' successfully deleted and cloud synced.");
-                    
-                    LogManager.Instance.LogEvent(LogCategory.SYSTEM_Event, $"Product '{key}' deleted and synced to cloud.");     
+                    LogCatalogEvent(
+                        LogCategory.SYSTEM_Event,
+                        $"Product '{key}' deleted and synced to cloud.");
                 }
-                catch
+                catch (System.Exception ex)
                 {
-                    LogManager.Instance.LogEvent(LogCategory.SYSTEM_Event, $"Product '{key}' deleted and synced to cloud.");
+                    LogCatalogEvent(
+                        LogCategory.SYSTEM_Error,
+                        $"Product '{key}' deleted locally, but failed to sync to cloud: {ex.Message}");
                 }
 
                 productCatalogListManager.RefreshCatalogDisplay();

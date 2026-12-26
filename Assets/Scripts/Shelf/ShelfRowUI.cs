@@ -26,9 +26,25 @@ public class ShelfRowUI : MonoBehaviour
     private CustomShelfData _shelfData;
     private readonly List<StockSlotUIElement> _spawnedSlotElements = new List<StockSlotUIElement>();
     private bool _isInitializing;
+    private bool _isUpdatingPriorityInput;
 
     public CustomShelfData ShelfData => _shelfData;
     public int ShelfId => _shelfData != null ? _shelfData.shelfId : -1;
+
+    private void OnEnable()
+    {
+        if (priorityInputField != null)
+        {
+            priorityInputField.onValueChanged.RemoveListener(HandlePriorityInputChanged);
+            priorityInputField.onValueChanged.AddListener(HandlePriorityInputChanged);
+        }
+    }
+
+    private void OnDisable()
+    {
+        if (priorityInputField != null)
+            priorityInputField.onValueChanged.RemoveListener(HandlePriorityInputChanged);
+    }
 
     private void OnDestroy()
     {
@@ -74,6 +90,8 @@ public class ShelfRowUI : MonoBehaviour
         if (priorityInputField != null)
         {
             priorityInputField.interactable = isEdit;
+            priorityInputField.onValueChanged.RemoveListener(HandlePriorityInputChanged);
+            if (isEdit) priorityInputField.onValueChanged.AddListener(HandlePriorityInputChanged);
             priorityInputField.onEndEdit.RemoveListener(OnPriorityChange);
             if (isEdit) priorityInputField.onEndEdit.AddListener(OnPriorityChange);
         }
@@ -84,6 +102,22 @@ public class ShelfRowUI : MonoBehaviour
             deleteShelfButton.onClick.RemoveAllListeners();
             if (isEdit) deleteShelfButton.onClick.AddListener(HandleDeleteClicked);
         }
+    }
+
+    private void HandlePriorityInputChanged(string value)
+    {
+        if (_isUpdatingPriorityInput || priorityInputField == null || string.IsNullOrEmpty(value))
+            return;
+
+        string upper = value.ToUpperInvariant();
+        if (string.Equals(value, upper, StringComparison.Ordinal))
+            return;
+
+        int caret = priorityInputField.caretPosition;
+        _isUpdatingPriorityInput = true;
+        priorityInputField.text = upper;
+        priorityInputField.caretPosition = Mathf.Clamp(caret, 0, upper.Length);
+        _isUpdatingPriorityInput = false;
     }
 
     private void HandleDeleteClicked()
@@ -250,10 +284,12 @@ public class ShelfRowUI : MonoBehaviour
         if (priorityInputField == null || _shelfData == null) return;
 
         string joined = _shelfData.prioritizedProducts != null
-            ? string.Join(", ", _shelfData.prioritizedProducts)
+            ? string.Join(", ", _shelfData.prioritizedProducts).ToUpperInvariant()
             : string.Empty;
 
+        _isUpdatingPriorityInput = true;
         priorityInputField.SetTextWithoutNotify(joined);
+        _isUpdatingPriorityInput = false;
     }
 
     public void RefreshUI()

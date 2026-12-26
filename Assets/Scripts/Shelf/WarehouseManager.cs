@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
@@ -63,20 +64,31 @@ public class WarehouseManager : WarehouseLayoutBase
             deleteAllProductsButton.onClick.RemoveListener(HandleDeleteAllProductsClicked);
     }
 
+    private void LogWarehouseEvent(LogCategory category, string message)
+    {
+        if (LogManager.Instance != null)
+            LogManager.Instance.LogEvent(category, message);
+    }
+
     private void HandleDeleteAllProductsClicked()
     {
-        if (currentWarehouseData?.customShelves != null)
+        int clearedSlots = 0;
+
+        if (currentWarehouseData != null && currentWarehouseData.customShelves != null)
         {
             for (int i = 0; i < currentWarehouseData.customShelves.Count; i++)
             {
                 CustomShelfData shelf = currentWarehouseData.customShelves[i];
-                if (shelf?.slots == null) continue;
+                if (shelf == null || shelf.slots == null) continue;
 
                 for (int j = 0; j < shelf.slots.Count; j++)
                 {
                     StockSlot slot = shelf.slots[j];
-                    if (slot?.products != null)
+                    if (slot != null && slot.products != null && slot.products.Count > 0)
+                    {
                         slot.products.Clear();
+                        clearedSlots++;
+                    }
                 }
             }
 
@@ -85,6 +97,8 @@ public class WarehouseManager : WarehouseLayoutBase
 
         if (activeLayout != null)
             activeLayout.DeleteAllProducts();
+
+        LogWarehouseEvent(LogCategory.SYSTEM_Event, $"Deleted all products from warehouse ({clearedSlots} non-empty slots cleared).");
     }
 
     private void RefreshAllShelfUI()
@@ -103,11 +117,13 @@ public class WarehouseManager : WarehouseLayoutBase
 
     public void CreateCustomShelf(int rows, int cols)
     {
-        currentWarehouseData ??= new WarehouseLayoutData();
+        if (currentWarehouseData == null)
+            currentWarehouseData = new WarehouseLayoutData();
 
+        int newShelfId = currentWarehouseData.customShelves.Count;
         CustomShelfData newShelf = new CustomShelfData
         {
-            shelfId = currentWarehouseData.customShelves.Count,
+            shelfId = newShelfId,
             rowCount = rows,
             columnCount = cols
         };
@@ -124,25 +140,32 @@ public class WarehouseManager : WarehouseLayoutBase
 
         currentWarehouseData.customShelves.Add(newShelf);
         RebuildWarehouseUI();
+
+        LogWarehouseEvent(LogCategory.SYSTEM_Event, $"Created shelf {newShelfId} ({rows}x{cols}, {totalSlots} slots).");
     }
 
     public void DeleteShelf(int shelfId)
     {
-        if (currentWarehouseData?.customShelves == null)
+        if (currentWarehouseData == null || currentWarehouseData.customShelves == null)
             return;
 
         int index = currentWarehouseData.customShelves.FindIndex(s => s != null && s.shelfId == shelfId);
         if (index < 0)
             return;
 
+        CustomShelfData removedShelf = currentWarehouseData.customShelves[index];
+        int slotCount = removedShelf.slots != null ? removedShelf.slots.Count : 0;
+
         currentWarehouseData.customShelves.RemoveAt(index);
         RefreshShelfId();
         RebuildWarehouseUI();
+
+        LogWarehouseEvent(LogCategory.SYSTEM_Event, $"Deleted shelf {shelfId} ({slotCount} slots).");
     }
 
     public void ResizeShelf(int shelfId, int newRows, int newCols)
     {
-        if (currentWarehouseData?.customShelves == null)
+        if (currentWarehouseData == null || currentWarehouseData.customShelves == null)
             return;
 
         CustomShelfData targetShelf = currentWarehouseData.customShelves
@@ -160,7 +183,8 @@ public class WarehouseManager : WarehouseLayoutBase
         targetShelf.columnCount = newCols;
 
         int targetTotalSlots = newRows * newCols;
-        targetShelf.slots ??= new List<StockSlot>();
+        if (targetShelf.slots == null)
+            targetShelf.slots = new List<StockSlot>();
 
         if (targetShelf.slots.Count > targetTotalSlots)
         {
@@ -187,7 +211,7 @@ public class WarehouseManager : WarehouseLayoutBase
 
     public void PriorityChange(int shelfId, List<string> newPrioritizedProducts)
     {
-        if (currentWarehouseData?.customShelves == null)
+        if (currentWarehouseData == null || currentWarehouseData.customShelves == null)
             return;
 
         CustomShelfData targetShelf = currentWarehouseData.customShelves
@@ -259,14 +283,23 @@ public class WarehouseManager : WarehouseLayoutBase
     {
         if (File.Exists(defaultSaveFilePath))
         {
-            string json = File.ReadAllText(defaultSaveFilePath);
-            currentWarehouseData = JsonUtility.FromJson<WarehouseLayoutData>(json) ?? new WarehouseLayoutData();
-            LogManager.Instance?.LogEvent(LogCategory.SYSTEM_Event, "Warehouse layout loaded locally");
+            try
+            {
+                string json = File.ReadAllText(defaultSaveFilePath);
+                WarehouseLayoutData loaded = JsonUtility.FromJson<WarehouseLayoutData>(json);
+                currentWarehouseData = loaded != null ? loaded : new WarehouseLayoutData();
+                LogWarehouseEvent(LogCategory.SYSTEM_Event, "Warehouse layout loaded locally.");
+            }
+            catch (Exception ex)
+            {
+                currentWarehouseData = new WarehouseLayoutData();
+                LogWarehouseEvent(LogCategory.SYSTEM_Error, $"Failed to load warehouse layout locally: {ex.Message}");
+            }
         }
         else
         {
             currentWarehouseData = new WarehouseLayoutData();
-            LogManager.Instance?.LogEvent(LogCategory.SYSTEM_Error, "No warehouse layout found locally");
+            LogWarehouseEvent(LogCategory.SYSTEM_Error, "No warehouse layout found locally.");
         }
 
         RebuildWarehouseUI();
@@ -280,9 +313,16 @@ public class WarehouseManager : WarehouseLayoutBase
 
     public void SaveWarehouseLayoutLocally()
     {
-        string json = JsonUtility.ToJson(currentWarehouseData, true);
-        File.WriteAllText(defaultSaveFilePath, json);
-        LogManager.Instance?.LogEvent(LogCategory.SYSTEM_Event, "Warehouse layout saved locally");
+        try
+        {
+            string json = JsonUtility.ToJson(currentWarehouseData, true);
+            File.WriteAllText(defaultSaveFilePath, json);
+            LogWarehouseEvent(LogCategory.SYSTEM_Event, "Warehouse layout saved locally.");
+        }
+        catch (Exception ex)
+        {
+            LogWarehouseEvent(LogCategory.SYSTEM_Error, $"Failed to save warehouse layout locally: {ex.Message}");
+        }
     }
 
     public async void SetActiveLayoutAndSyncToServer()
@@ -292,8 +332,15 @@ public class WarehouseManager : WarehouseLayoutBase
 
         try
         {
-            activeLayout?.SetActiveLayout(currentWarehouseData);
+            if (activeLayout != null)
+                activeLayout.SetActiveLayout(currentWarehouseData);
+
             await CloudDataManager.SaveWarehouseLayoutData(currentWarehouseData);
+            LogWarehouseEvent(LogCategory.SYSTEM_Event, "Set active warehouse layout and synced to cloud.");
+        }
+        catch (Exception ex)
+        {
+            LogWarehouseEvent(LogCategory.SYSTEM_Error, $"Failed to set active layout and sync to cloud: {ex.Message}");
         }
         finally
         {

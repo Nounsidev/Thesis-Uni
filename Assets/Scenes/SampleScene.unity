@@ -4845,7 +4845,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: UnityEngine.UI::UnityEngine.UI.AspectRatioFitter
   m_AspectMode: 0
-  m_AspectRatio: 1.822831
+  m_AspectRatio: 1.8224682
 --- !u!114 &348702469
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -6684,7 +6684,7 @@ MonoBehaviour:
   m_OnCullStateChanged:
     m_PersistentCalls:
       m_Calls: []
-  m_text: 'Selected Shelf: {}'
+  m_text: 'Selected Shelf: {0}'
   m_isRightToLeft: 0
   m_fontAsset: {fileID: 11400000, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
   m_sharedMaterial: {fileID: 2180264, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
@@ -8108,9 +8108,10 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::ProductExportManager
   activeLayout: {fileID: 2022623289}
   plcManager: {fileID: 2022623287}
+  mainController: {fileID: 0}
   slotIndexToPlcSlotOffset: 1
-  pulseDuration: 0.15
   removeFromLayoutOnDispatch: 1
+  requireStepExportZero: 1
 --- !u!1 &557859413
 GameObject:
   m_ObjectHideFlags: 0
@@ -29755,131 +29756,7 @@ MonoBehaviour:
   pollRegisters: 0
   registerPollDivisor: 4
   emitCycleOnlyWhenDirty: 1
-  sensors:
-  - label: Conveyor_X000
-    address: X000
-    currentState: 0
-  - label: Conveyor_X001
-    address: X001
-    currentState: 0
-  - label: Limit_X002_HomeX
-    address: X002
-    currentState: 0
-  - label: Limit_X003
-    address: X003
-    currentState: 0
-  - label: Limit_X004_HomeZ
-    address: X004
-    currentState: 0
-  - label: Limit_X005
-    address: X005
-    currentState: 0
-  - label: Limit_X006
-    address: X006
-    currentState: 0
-  - label: Limit_X007
-    address: X007
-    currentState: 0
-  - label: Sensor_X010
-    address: X010
-    currentState: 0
-  monitoredMBits:
-  - label: Run_M2
-    address: M2
-    currentState: 0
-  - label: Auto_M3
-    address: M3
-    currentState: 0
-  - label: Manual_M4
-    address: M4
-    currentState: 0
-  - label: Home_M6
-    address: M6
-    currentState: 0
-  - label: Jog_M9
-    address: M9
-    currentState: 0
-  - label: WarehouseFull_M19
-    address: M19
-    currentState: 0
-  - label: AutoExportGuard_M24
-    address: M24
-    currentState: 0
-  - label: MotionDone_M28
-    address: M28
-    currentState: 0
-  - label: Slot0_M30
-    address: M30
-    currentState: 0
-  - label: Slot1_M31
-    address: M31
-    currentState: 0
-  - label: Slot2_M32
-    address: M32
-    currentState: 0
-  - label: Slot3_M33
-    address: M33
-    currentState: 0
-  - label: Slot4_M34
-    address: M34
-    currentState: 0
-  - label: Slot5_M35
-    address: M35
-    currentState: 0
-  - label: Slot6_M36
-    address: M36
-    currentState: 0
-  - label: Slot7_M37
-    address: M37
-    currentState: 0
-  - label: Slot8_M38
-    address: M38
-    currentState: 0
-  - label: Mirror_M50
-    address: M50
-    currentState: 0
-  - label: Mirror_M51
-    address: M51
-    currentState: 0
-  - label: Mirror_M52
-    address: M52
-    currentState: 0
-  - label: Mirror_M53
-    address: M53
-    currentState: 0
-  monitoredRegisters:
-  - label: StepImport_D8
-    address: D8
-    readCommand: READ D8
-    currentValue: 0
-  - label: StepExport_D9
-    address: D9
-    readCommand: READ D9
-    currentValue: 0
-  - label: TargetX_D10
-    address: D10
-    readCommand: READ D10
-    currentValue: 0
-  - label: TargetLift_D11
-    address: D11
-    readCommand: READ D11
-    currentValue: 0
-  - label: TargetZ_D12
-    address: D12
-    readCommand: READ D12
-    currentValue: 0
-  - label: PulseX_D8132
-    address: D8132
-    readCommand: READ D8132
-    currentValue: 0
-  - label: PulseZ_D8134
-    address: D8134
-    readCommand: READ D8134
-    currentValue: 0
-  - label: PulseLift_D8136
-    address: D8136
-    readCommand: READ D8136
-    currentValue: 0
+  logBusyBitDiagnostics: 1
 --- !u!114 &2022623288
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -29896,8 +29773,8 @@ MonoBehaviour:
   activeLayouts:
   - {fileID: 2022623289}
   allowNonEmptyFallback: 1
-  plcManager: {fileID: 2022623287}
-  triggerStoreBitOnSort: 1
+  plcMainController: {fileID: 0}
+  enqueueImportTaskOnSort: 1
   debugLogs: 1
 --- !u!114 &2022623289
 MonoBehaviour:
@@ -29953,9 +29830,9 @@ MonoBehaviour:
   requireMatchingProductIdOnScan: 1
   qrScanTimeoutSeconds: 30
   manualSelectedShelfText: {fileID: 436272316}
-  manualShelfFormat: 'Selected Shelf ID: 0'
+  manualShelfFormat: 'Selected Shelf ID: {0}'
   manualSelectedSlotText: {fileID: 2095246760}
-  manualSlotFormat: 'Selected Slot ID: 0'
+  manualSlotFormat: 'Selected Slot ID: {0}'
   manualProductNameText: {fileID: 626527047}
   manualExpiryDateText: {fileID: 1866721820}
   manualArrivalDateText: {fileID: 1688993475}
@@ -29967,13 +29844,18 @@ MonoBehaviour:
   commandDelaySeconds: 1.5
   completionPollInterval: 0.1
   waitForPlcCompletion: 1
+  busyArmTimeoutSeconds: 3
+  useTaskTimeout: 0
   maxWaitSecondsPerTask: 60
+  requireMotionDoneBit: 0
+  invertBusyBit: 0
   autoStartQueue: 1
   clearQueueButton: {fileID: 1120794339}
   queueListText: {fileID: 1932993690}
   processingStatusLabel: Processing
   waitingStatusLabel: Waiting
   pulseDuration: 0.15
+  debugLogs: 1
 --- !u!114 &2022623291
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -29994,8 +29876,10 @@ MonoBehaviour:
   resultText: {fileID: 1496622246}
   statusText: {fileID: 942148167}
   pauseAfterDetect: 1
-  triggerOnlyOnArrivalSensor: 0
+  triggerOnlyOnArrivalSensor: 1
   rearmOnConveyorSensorRisingEdge: 1
+  duplicateCodeCooldownSeconds: 3
+  postDetectCooldownSeconds: 1.5
   debugLogs: 0
   enableRunStopDiagnostics: 0
   stoppedLogIntervalSeconds: 1.5
@@ -31377,7 +31261,7 @@ MonoBehaviour:
   m_OnCullStateChanged:
     m_PersistentCalls:
       m_Calls: []
-  m_text: 'Selected Slot: {}'
+  m_text: 'Selected Slot: {0}'
   m_isRightToLeft: 0
   m_fontAsset: {fileID: 11400000, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
   m_sharedMaterial: {fileID: 2180264, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}

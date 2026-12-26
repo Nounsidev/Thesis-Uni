@@ -184,37 +184,48 @@ public class ActiveLayout : WarehouseLayoutBase
 
     private void BindShelfSlotEvents(ShelfRowUI shelfUI)
     {
-        if (plcMainController == null || shelfUI == null) return;
+        if (shelfUI == null) return;
 
-        StockSlotUIElement[] slotElements = shelfUI.GetComponentsInChildren<StockSlotUIElement>(true);
-        for (int i = 0; i < slotElements.Length; i++)
+        if (plcMainController == null)
+            plcMainController = FindAnyObjectByType<PlcMainController>();
+
+        if (plcMainController == null)
         {
-            StockSlotUIElement slotUi = slotElements[i];
-            if (slotUi == null) continue;
-
-            slotUi.OnSlotSelected -= plcMainController.HandleSlotSelected;
-            slotUi.OnSlotSelected += plcMainController.HandleSlotSelected;
+            Debug.LogWarning($"[ActiveLayout] Cannot bind slot events for Shelf {shelfUI.ShelfId}: plcMainController is null.");
+            return;
         }
+
+        // ShelfRowUI already re-emits StockSlotUIElement.OnSlotSelected via OnRowSlotSelected.
+        shelfUI.OnRowSlotSelected -= HandleSlotSelectedForController;
+        shelfUI.OnRowSlotSelected += HandleSlotSelectedForController;
+
+        int slotCount = shelfUI.GetComponentsInChildren<StockSlotUIElement>(true).Length;
+        Debug.Log($"[ActiveLayout] Bound row event for {slotCount} slot elements on Shelf {shelfUI.ShelfId} to PlcMainController.");
     }
 
     private void UnsubscribeAllShelfSlots()
     {
-        if (plcMainController == null || activeShelfUIElements == null) return;
+        if (activeShelfUIElements == null) return;
 
         foreach (var kvp in activeShelfUIElements)
         {
             ShelfRowUI shelfUI = kvp.Value;
             if (shelfUI == null) continue;
 
-            StockSlotUIElement[] slotElements = shelfUI.GetComponentsInChildren<StockSlotUIElement>(true);
-            for (int i = 0; i < slotElements.Length; i++)
-            {
-                StockSlotUIElement slotUi = slotElements[i];
-                if (slotUi == null) continue;
-
-                slotUi.OnSlotSelected -= plcMainController.HandleSlotSelected;
-            }
+            shelfUI.OnRowSlotSelected -= HandleSlotSelectedForController;
         }
+    }
+
+    private void HandleSlotSelectedForController(int shelfId, int slotIndex, StockSlot slotData)
+    {
+        if (plcMainController == null)
+            plcMainController = FindAnyObjectByType<PlcMainController>();
+
+        bool isManual = plcMainController != null && plcMainController.IsManualMode;
+        string controllerName = plcMainController != null ? plcMainController.name : "NULL";
+        Debug.Log($"[ActiveLayout] Slot event fired -> shelfId={shelfId}, slotIndex={slotIndex}, controller={controllerName}, manualMode={isManual}");
+
+        plcMainController.HandleSlotSelected(shelfId, slotIndex, slotData);
     }
 
     public void LoadStorageData(WarehouseLayoutData layoutData)

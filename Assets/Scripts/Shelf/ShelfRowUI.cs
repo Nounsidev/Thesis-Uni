@@ -17,6 +17,10 @@ public class ShelfRowUI : MonoBehaviour
     [SerializeField] private Button deleteShelfButton;
     [SerializeField] private TMP_InputField priorityInputField;
 
+    [Header("Visual Grid Orientation")]
+    [Tooltip("When true, mirrors (row, col) so logical slot 0 sits at bottom-right while keeping PLC/data indices unchanged.")]
+    [SerializeField] private bool invertVisualOrderToBottomRight = true;
+
     public event Action<int, int, StockSlot> OnRowSlotSelected;
 
     private CustomShelfData _shelfData;
@@ -39,14 +43,10 @@ public class ShelfRowUI : MonoBehaviour
         _isInitializing = true;
 
         if (rowInputField != null)
-        {
             rowInputField.SetTextWithoutNotify(_shelfData.rowCount.ToString());
-        }
 
         if (columnInputField != null)
-        {
             columnInputField.SetTextWithoutNotify(_shelfData.columnCount.ToString());
-        }
 
         RefreshPriorityUI();
         ConfigureEditMode(isEdit);
@@ -61,40 +61,28 @@ public class ShelfRowUI : MonoBehaviour
         {
             rowInputField.interactable = isEdit;
             rowInputField.onEndEdit.RemoveListener(OnDimensionsChanged);
-            if (isEdit)
-            {
-                rowInputField.onEndEdit.AddListener(OnDimensionsChanged);
-            }
+            if (isEdit) rowInputField.onEndEdit.AddListener(OnDimensionsChanged);
         }
 
         if (columnInputField != null)
         {
             columnInputField.interactable = isEdit;
             columnInputField.onEndEdit.RemoveListener(OnDimensionsChanged);
-            if (isEdit)
-            {
-                columnInputField.onEndEdit.AddListener(OnDimensionsChanged);
-            }
+            if (isEdit) columnInputField.onEndEdit.AddListener(OnDimensionsChanged);
         }
 
         if (priorityInputField != null)
         {
             priorityInputField.interactable = isEdit;
             priorityInputField.onEndEdit.RemoveListener(OnPriorityChange);
-            if (isEdit)
-            {
-                priorityInputField.onEndEdit.AddListener(OnPriorityChange);
-            }
+            if (isEdit) priorityInputField.onEndEdit.AddListener(OnPriorityChange);
         }
 
         if (deleteShelfButton != null)
         {
             deleteShelfButton.gameObject.SetActive(isEdit);
             deleteShelfButton.onClick.RemoveAllListeners();
-            if (isEdit)
-            {
-                deleteShelfButton.onClick.AddListener(HandleDeleteClicked);
-            }
+            if (isEdit) deleteShelfButton.onClick.AddListener(HandleDeleteClicked);
         }
     }
 
@@ -110,19 +98,14 @@ public class ShelfRowUI : MonoBehaviour
         {
             StockSlotUIElement slotUi = _spawnedSlotElements[i];
             if (slotUi != null)
-            {
                 slotUi.OnSlotSelected -= HandleSlotElementSelected;
-            }
         }
 
         if (slotContainerParent != null)
         {
             foreach (Transform child in slotContainerParent)
             {
-                if (child != null)
-                {
-                    Destroy(child.gameObject);
-                }
+                if (child != null) Destroy(child.gameObject);
             }
         }
 
@@ -133,11 +116,15 @@ public class ShelfRowUI : MonoBehaviour
     {
         if (slotContainerParent == null) return;
 
+        int cols = Mathf.Max(1, _shelfData.columnCount);
+
         GridLayoutGroup gridLayout = slotContainerParent.GetComponent<GridLayoutGroup>();
         if (gridLayout != null)
         {
+            gridLayout.startCorner = GridLayoutGroup.Corner.UpperLeft;
+            gridLayout.startAxis = GridLayoutGroup.Axis.Horizontal;
             gridLayout.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
-            gridLayout.constraintCount = Mathf.Max(1, _shelfData.columnCount);
+            gridLayout.constraintCount = cols;
         }
 
         ClearSpawnedSlots();
@@ -146,11 +133,53 @@ public class ShelfRowUI : MonoBehaviour
 
         for (int i = 0; i < _shelfData.slots.Count; i++)
         {
+            StockSlot slot = _shelfData.slots[i];
+            int logicalIndex = (slot != null && slot.slotIndex >= 0) ? slot.slotIndex : i;
+
             StockSlotUIElement slotUI = Instantiate(slotPrefab, slotContainerParent);
-            slotUI.SetSlotCoordinates(_shelfData.shelfId, i);
+            slotUI.SetSlotCoordinates(_shelfData.shelfId, logicalIndex);
             slotUI.OnSlotSelected += HandleSlotElementSelected;
-            slotUI.Render(_shelfData.slots[i], _shelfData.shelfId, i);
+            slotUI.Render(slot, _shelfData.shelfId, logicalIndex);
             _spawnedSlotElements.Add(slotUI);
+        }
+
+        ApplyVisualGridOrder();
+    }
+
+    private void ApplyVisualGridOrder()
+    {
+        int count = _spawnedSlotElements.Count;
+        if (count <= 1) return;
+
+        int cols = Mathf.Max(1, _shelfData.columnCount);
+        int rows = Mathf.Max(1, Mathf.CeilToInt((float)count / cols));
+
+        // Build target sibling mapping: logical (r, c) -> visual (rows - 1 - r, cols - 1 - c)
+        var ordered = new StockSlotUIElement[count];
+        for (int i = 0; i < count; i++)
+        {
+            StockSlotUIElement slotUI = _spawnedSlotElements[i];
+            if (slotUI == null) continue;
+
+            if (!invertVisualOrderToBottomRight)
+            {
+                ordered[i] = slotUI;
+                continue;
+            }
+
+            int r = i / cols;
+            int c = i % cols;
+            int mirR = Mathf.Clamp(rows - 1 - r, 0, rows - 1);
+            int mirC = Mathf.Clamp(cols - 1 - c, 0, cols - 1);
+            int targetIdx = Mathf.Clamp(mirR * cols + mirC, 0, count - 1);
+            ordered[targetIdx] = slotUI;
+        }
+
+        for (int targetIdx = 0; targetIdx < count; targetIdx++)
+        {
+            StockSlotUIElement slotUI = ordered[targetIdx];
+            if (slotUI != null)
+                slotUI.transform.SetSiblingIndex(targetIdx);
         }
     }
 
@@ -168,20 +197,14 @@ public class ShelfRowUI : MonoBehaviour
         int newCols = 1;
 
         if (rowInputField != null && int.TryParse(rowInputField.text.Trim(), out int r))
-        {
             newRows = Mathf.Max(1, r);
-        }
 
         if (columnInputField != null && int.TryParse(columnInputField.text.Trim(), out int c))
-        {
             newCols = Mathf.Max(1, c);
-        }
 
         Debug.Log($"[ShelfRowUI] Requesting resize for Shelf ID {_shelfData.shelfId} to {newRows} rows and {newCols} columns.");
         if (WarehouseManager.Instance != null)
-        {
             WarehouseManager.Instance.ResizeShelf(_shelfData.shelfId, newRows, newCols);
-        }
     }
 
     private void OnPriorityChange(string value)
@@ -189,9 +212,7 @@ public class ShelfRowUI : MonoBehaviour
         if (_isInitializing || _shelfData == null) return;
 
         if (_shelfData.prioritizedProducts == null)
-        {
             _shelfData.prioritizedProducts = new List<string>();
-        }
 
         string normalized = (value ?? string.Empty).ToUpperInvariant();
         string[] codes = normalized.Split(',');
@@ -221,9 +242,7 @@ public class ShelfRowUI : MonoBehaviour
         if (!isAllValid) return;
 
         if (WarehouseManager.Instance != null)
-        {
             WarehouseManager.Instance.PriorityChange(_shelfData.shelfId, _shelfData.prioritizedProducts);
-        }
     }
 
     public void RefreshPriorityUI()
@@ -243,10 +262,13 @@ public class ShelfRowUI : MonoBehaviour
 
         for (int i = 0; i < _spawnedSlotElements.Count && i < _shelfData.slots.Count; i++)
         {
-            if (_spawnedSlotElements[i] != null)
-            {
-                _spawnedSlotElements[i].Render(_shelfData.slots[i], _shelfData.shelfId, i);
-            }
+            StockSlotUIElement slotUi = _spawnedSlotElements[i];
+            if (slotUi == null) continue;
+
+            StockSlot slot = _shelfData.slots[i];
+            int logicalIndex = (slot != null && slot.slotIndex >= 0) ? slot.slotIndex : i;
+            slotUi.SetSlotCoordinates(_shelfData.shelfId, logicalIndex);
+            slotUi.Render(slot, _shelfData.shelfId, logicalIndex);
         }
     }
 }

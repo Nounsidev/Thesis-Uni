@@ -86,7 +86,6 @@ public class PlcManager : MonoBehaviour
         public const string M_StopProcess = "M29";
 
         // Per-shelf Store & Export slot bit tables: [shelfId][slotIndex]
-        // Shelf 0 = 3x3 (slots 0..8), Shelf 1 = 2x2 (slots 0..3, clear of M50..M53 mirrors)
         public static readonly List<string[]> M_StoreSlotsByShelf = new List<string[]>
         {
             new[] { "M30", "M31", "M32", "M33", "M34", "M35", "M36", "M37", "M38" },
@@ -172,29 +171,29 @@ public class PlcManager : MonoBehaviour
     [SerializeField] private bool pollRegisters = false;
     [SerializeField, Min(1)] private int registerPollDivisor = 4;
     [SerializeField] private bool emitCycleOnlyWhenDirty = true;
+    [SerializeField] private bool logBusyBitDiagnostics = true;
 
-    [Header("Sensors & Limits (X)")]
-    [SerializeField]
-    private List<BitWatch> sensors = new List<BitWatch>
+    // Code-only watch lists (not serialized in Inspector; comment out unused entries directly)
+    private readonly List<BitWatch> sensors = new List<BitWatch>
     {
         new BitWatch { label = "Sensor1_X000", address = PlcAddresses.X_Sensor1_Conveyor },
         new BitWatch { label = "Sensor2_X001", address = PlcAddresses.X_Sensor2_Conveyor },
         new BitWatch { label = "Sensor3_X010", address = PlcAddresses.X_Sensor3 },
     };
 
-    [Header("Monitored M Bits (Status / Slots / Mirrors)")]
-    [SerializeField]
-    private List<BitWatch> monitoredMBits = new List<BitWatch>
+    private readonly List<BitWatch> monitoredMBits = new List<BitWatch>
     {
         new BitWatch { label = "Run_M2", address = PlcAddresses.M_Run },
         new BitWatch { label = "Auto_M3", address = PlcAddresses.M_Auto },
         new BitWatch { label = "Manual_M4", address = PlcAddresses.M_Manual },
+        // new BitWatch { label = "Home_M6", address = PlcAddresses.M_Home },
+        // new BitWatch { label = "WarehouseFull_M19", address = PlcAddresses.M_WarehouseFull },
+        // new BitWatch { label = "AutoExport_M24", address = PlcAddresses.M_AutoExport },
         new BitWatch { label = "Busy_M27", address = PlcAddresses.M_Busy },
+        // new BitWatch { label = "MotionDone_M28", address = PlcAddresses.M_MotionDone },
     };
 
-    [Header("Monitored D Registers (Motion / Steps)")]
-    [SerializeField]
-    private List<RegisterWatch> monitoredRegisters = new List<RegisterWatch>
+    private readonly List<RegisterWatch> monitoredRegisters = new List<RegisterWatch>
     {
         new RegisterWatch { label = "StepImport_D8", address = PlcAddresses.D_StepImport, readCommand = "READ " + PlcAddresses.D_StepImport },
         new RegisterWatch { label = "StepExport_D9", address = PlcAddresses.D_StepExport, readCommand = "READ " + PlcAddresses.D_StepExport },
@@ -225,6 +224,9 @@ public class PlcManager : MonoBehaviour
     private string _sensorBatchCmd;
     private string _mBitBatchCmd;
     private bool _supportsReadMulti = true;
+    private bool _loggedMissingBusyIndex;
+    private bool _loggedReadMultiDisabled;
+    private bool? _lastLoggedBusyRaw;
 
     public event Action OnPlcConnected;
     public event Action OnPlcDisconnected;
@@ -278,6 +280,7 @@ public class PlcManager : MonoBehaviour
             mSb.Append(addr);
         }
         _mBitBatchCmd = mSb.Length > 0 ? "READMULTI " + mSb : null;
+        _loggedMissingBusyIndex = false;
 
         _registerIndex.Clear();
         for (int i = 0; i < monitoredRegisters.Count; i++)
@@ -333,6 +336,8 @@ public class PlcManager : MonoBehaviour
             {
                 _registerCache.Clear();
                 _supportsReadMulti = true;
+                _loggedReadMultiDisabled = false;
+                _lastLoggedBusyRaw = null;
                 RebuildLookupTables();
                 isConnected = true;
                 Debug.Log("Successfully connected to Mitsubishi PLC / GX Simulator!");
@@ -365,6 +370,10 @@ public class PlcManager : MonoBehaviour
         state = false;
         if (!TryReadDeviceRegister(deviceCode, out int rawValue)) return false;
         state = rawValue != 0;
+        if (logBusyBitDiagnostics && string.Equals(deviceCode, PlcAddresses.M_Busy, StringComparison.OrdinalIgnoreCase))
+        {
+            Debug.Log($"[PlcManager] Direct TryReadBit({deviceCode}) raw={rawValue} -> {state}");
+        }
         return true;
     }
 
@@ -423,7 +432,6 @@ public class PlcManager : MonoBehaviour
         if (response == "OK")
         {
             _registerCache[deviceCode] = value;
-            //Debug.Log($"Set {deviceCode} = {value}");
         }
         else
         {
@@ -462,6 +470,12 @@ public class PlcManager : MonoBehaviour
         {
             state = monitoredMBits[idx].currentState;
             return true;
+        }
+
+        if (logBusyBitDiagnostics && string.Equals(mAddress, PlcAddresses.M_Busy, StringComparison.OrdinalIgnoreCase) && !_loggedMissingBusyIndex)
+        {
+            _loggedMissingBusyIndex = true;
+            Debug.LogWarning($"[PlcManager] TryGetMonitoredMState missed '{mAddress}' (count={monitoredMBits.Count}, batchCmd='{_mBitBatchCmd}').");
         }
         return false;
     }
@@ -562,9 +576,27 @@ public class PlcManager : MonoBehaviour
                     bool anyChanged = false;
                     for (int i = 0; i < list.Count; i++)
                     {
-                        if (!int.TryParse(tokens[i], out int raw)) continue;
+                        if (!int.TryParse(tokens[i], out int raw))
+                        {
+                            if (logBusyBitDiagnostics && !isSensor &&
+                                string.Equals(list[i].address, PlcAddresses.M_Busy, StringComparison.OrdinalIgnoreCase))
+                            {
+                                Debug.LogWarning($"[PlcManager] Failed to parse M27 token '{tokens[i]}' in READMULTI payload '{payload}'.");
+                            }
+                            continue;
+                        }
+
                         bool nextState = raw != 0;
                         BitWatch entry = list[i];
+
+                        if (logBusyBitDiagnostics && !isSensor &&
+                            string.Equals(entry.address, PlcAddresses.M_Busy, StringComparison.OrdinalIgnoreCase) &&
+                            (!_lastLoggedBusyRaw.HasValue || _lastLoggedBusyRaw.Value != nextState))
+                        {
+                            _lastLoggedBusyRaw = nextState;
+                            Debug.Log($"[PlcManager] READMULTI M27 ({entry.label}) raw={raw} -> {nextState} (prev={entry.currentState}).");
+                        }
+
                         if (nextState != entry.currentState)
                         {
                             entry.currentState = nextState;
@@ -577,10 +609,25 @@ public class PlcManager : MonoBehaviour
                     }
                     return anyChanged;
                 }
+                else if (logBusyBitDiagnostics && !isSensor)
+                {
+                    Debug.LogWarning($"[PlcManager] READMULTI M-bit token mismatch: got {tokens.Length}, expected {list.Count} (payload='{payload}').");
+                }
             }
-            else if (response == "ERR INVALID_CMD")
+            else if (response != null &&
+                     (response == "ERR INVALID_CMD" ||
+                      response.IndexOf("ReadDeviceRandom", StringComparison.OrdinalIgnoreCase) >= 0))
             {
                 _supportsReadMulti = false;
+                if (logBusyBitDiagnostics && !_loggedReadMultiDisabled)
+                {
+                    _loggedReadMultiDisabled = true;
+                    Debug.LogWarning($"[PlcManager] Disabling READMULTI after bridge error: '{response}'. Falling back to per-bit READ.");
+                }
+            }
+            else if (logBusyBitDiagnostics && !isSensor)
+            {
+                Debug.LogWarning($"[PlcManager] READMULTI M-bit failed: '{response ?? "null"}' (cmd='{batchCmd}').");
             }
         }
 
@@ -593,6 +640,12 @@ public class PlcManager : MonoBehaviour
                 entry.currentState = nextState;
                 list[i] = entry;
                 fallbackChanged = true;
+
+                if (logBusyBitDiagnostics && !isSensor &&
+                    string.Equals(entry.address, PlcAddresses.M_Busy, StringComparison.OrdinalIgnoreCase))
+                {
+                    Debug.Log($"[PlcManager] Fallback READ M27 ({entry.label}) changed -> {nextState}.");
+                }
 
                 if (isSensor) OnSensorChanged?.Invoke(entry.label, entry.address, nextState);
                 else OnMBitChanged?.Invoke(entry.label, entry.address, nextState);

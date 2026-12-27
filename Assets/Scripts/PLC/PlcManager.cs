@@ -85,17 +85,25 @@ public class PlcManager : MonoBehaviour
         public const string M_MotionDone = "M28";
         public const string M_StopProcess = "M29";
 
-        // Per-shelf Store & Export slot bit tables: [shelfId][slotIndex]
+        // Per-shelf Store, Auto-Export & Manual Export Confirm bit tables: [shelfId][slotIndex]
+        // Shelf 0 (Kho 1): 9 slots -> PLC D17 = K1..K9   (Z1 = K0..K8)
+        // Shelf 1 (Kho 2): 4 slots -> PLC D17 = K10..K13 (Z1 = K9..K12)
         public static readonly List<string[]> M_StoreSlotsByShelf = new List<string[]>
         {
             new[] { "M30", "M31", "M32", "M33", "M34", "M35", "M36", "M37", "M38" },
-            new[] { "M60", "M61", "M62", "M63" }
+            new[] { "M39", "M40", "M41", "M42" }
         };
 
         public static readonly List<string[]> M_ExportSlotsByShelf = new List<string[]>
         {
-            new[] { "M40", "M41", "M42", "M43", "M44", "M45", "M46", "M47", "M48" },
-            new[] { "M70", "M71", "M72", "M73" }
+            new[] { "M100", "M101", "M102", "M103", "M104", "M105", "M106", "M107", "M108" },
+            new[] { "M109", "M110", "M111", "M112" }
+        };
+
+        public static readonly List<string[]> M_ManualExportConfirmByShelf = new List<string[]>
+        {
+            new[] { "M60", "M61", "M62", "M63", "M64", "M65", "M66", "M67", "M68" },
+            new[] { "M69", "M70", "M71", "M72" }
         };
 
         // Mirror / Safety Bits (M50..M53)
@@ -103,6 +111,16 @@ public class PlcManager : MonoBehaviour
         public const string M_Mirror_51 = "M51";
         public const string M_SafeImport_52 = "M52";
         public const string M_Mirror_53 = "M53";
+
+        // Per-shelf Full helper coils (combined into M19 WarehouseFull at P1)
+        public const string M_Shelf1Full = "M140";
+        public const string M_Shelf2Full = "M141";
+
+        public static readonly string[] M_ShelfFullBits =
+        {
+            M_Shelf1Full,
+            M_Shelf2Full
+        };
 
         // JOG Speed & Pulse Registers (D0..D7)
         public const string D_JogSpeedX_Neg = "D0";
@@ -133,22 +151,137 @@ public class PlcManager : MonoBehaviour
         public const string D_CurrentPulseLift = "D8136";
         public const string D_CurrentPulseLift_High = "D8137";
 
+        public static int ShelfCount => M_StoreSlotsByShelf.Count;
+
+        public static int TotalSlotCount
+        {
+            get
+            {
+                int total = 0;
+                for (int s = 0; s < M_StoreSlotsByShelf.Count; s++)
+                {
+                    if (M_StoreSlotsByShelf[s] != null) total += M_StoreSlotsByShelf[s].Length;
+                }
+                return total;
+            }
+        }
+
+        public static int GetShelfSlotCount(int shelfId)
+        {
+            if (shelfId < 0 || shelfId >= M_StoreSlotsByShelf.Count) return 0;
+            return M_StoreSlotsByShelf[shelfId]?.Length ?? 0;
+        }
+
+        public static bool TryGetShelfFullBit(int shelfId, out string shelfFullBit)
+        {
+            shelfFullBit = null;
+            if (shelfId < 0 || shelfId >= M_ShelfFullBits.Length) return false;
+            shelfFullBit = M_ShelfFullBits[shelfId];
+            return true;
+        }
+
+        // Converts 0-based (shelfId, slotIndex) -> 1-based PLC D17 slot number (1..13).
+        public static bool TryGetPlcSlotNumber(int shelfId, int slotIndex, out int plcSlotNumber)
+        {
+            plcSlotNumber = 0;
+            if (shelfId < 0 || slotIndex < 0 || shelfId >= M_StoreSlotsByShelf.Count) return false;
+
+            string[] row = M_StoreSlotsByShelf[shelfId];
+            if (row == null || slotIndex >= row.Length) return false;
+
+            int offset = 0;
+            for (int s = 0; s < shelfId; s++)
+            {
+                if (M_StoreSlotsByShelf[s] != null) offset += M_StoreSlotsByShelf[s].Length;
+            }
+
+            plcSlotNumber = offset + slotIndex + 1;
+            return true;
+        }
+
+        // Converts 1-based PLC D17 slot number (1..13) -> 0-based (shelfId, slotIndex).
+        public static bool TryGetShelfAndSlot(int plcSlotNumber, out int shelfId, out int slotIndex)
+        {
+            shelfId = -1;
+            slotIndex = -1;
+            if (plcSlotNumber < 1) return false;
+
+            int remaining = plcSlotNumber - 1;
+            for (int s = 0; s < M_StoreSlotsByShelf.Count; s++)
+            {
+                string[] row = M_StoreSlotsByShelf[s];
+                if (row == null) continue;
+
+                if (remaining < row.Length)
+                {
+                    shelfId = s;
+                    slotIndex = remaining;
+                    return true;
+                }
+
+                remaining -= row.Length;
+            }
+
+            return false;
+        }
+
         public static bool TryGetSlotBits(int shelfId, int slotIndex, out string storeBit, out string exportBit)
+        {
+            return TryGetSlotBits(shelfId, slotIndex, out storeBit, out exportBit, out _);
+        }
+
+        public static bool TryGetSlotBits(
+            int shelfId,
+            int slotIndex,
+            out string storeBit,
+            out string exportBit,
+            out string confirmExportBit)
         {
             storeBit = null;
             exportBit = null;
+            confirmExportBit = null;
 
             if (shelfId < 0 || slotIndex < 0) return false;
-            if (shelfId >= M_StoreSlotsByShelf.Count || shelfId >= M_ExportSlotsByShelf.Count) return false;
+            if (shelfId >= M_StoreSlotsByShelf.Count ||
+                shelfId >= M_ExportSlotsByShelf.Count ||
+                shelfId >= M_ManualExportConfirmByShelf.Count)
+            {
+                return false;
+            }
 
             string[] storeRow = M_StoreSlotsByShelf[shelfId];
             string[] exportRow = M_ExportSlotsByShelf[shelfId];
-            if (storeRow == null || exportRow == null) return false;
-            if (slotIndex >= storeRow.Length || slotIndex >= exportRow.Length) return false;
+            string[] confirmRow = M_ManualExportConfirmByShelf[shelfId];
+            if (storeRow == null || exportRow == null || confirmRow == null) return false;
+            if (slotIndex >= storeRow.Length || slotIndex >= exportRow.Length || slotIndex >= confirmRow.Length)
+            {
+                return false;
+            }
 
             storeBit = storeRow[slotIndex];
             exportBit = exportRow[slotIndex];
+            confirmExportBit = confirmRow[slotIndex];
             return true;
+        }
+
+        public static bool TryGetSlotBitsByNumber(int plcSlotNumber, out string storeBit, out string exportBit)
+        {
+            return TryGetSlotBitsByNumber(plcSlotNumber, out storeBit, out exportBit, out _);
+        }
+
+        // Looks up store, auto-export, and manual confirm bits directly from D17 (1..13).
+        public static bool TryGetSlotBitsByNumber(
+            int plcSlotNumber,
+            out string storeBit,
+            out string exportBit,
+            out string confirmExportBit)
+        {
+            storeBit = null;
+            exportBit = null;
+            confirmExportBit = null;
+
+            if (!TryGetShelfAndSlot(plcSlotNumber, out int shelfId, out int slotIndex)) return false;
+            return TryGetSlotBits(shelfId, slotIndex, out storeBit, out exportBit, out confirmExportBit);
         }
     }
 
@@ -188,6 +321,8 @@ public class PlcManager : MonoBehaviour
         new BitWatch { label = "Manual_M4", address = PlcAddresses.M_Manual },
         // new BitWatch { label = "Home_M6", address = PlcAddresses.M_Home },
         // new BitWatch { label = "WarehouseFull_M19", address = PlcAddresses.M_WarehouseFull },
+        // new BitWatch { label = "Shelf1Full_M140", address = PlcAddresses.M_Shelf1Full },
+        // new BitWatch { label = "Shelf2Full_M141", address = PlcAddresses.M_Shelf2Full },
         // new BitWatch { label = "AutoExport_M24", address = PlcAddresses.M_AutoExport },
         new BitWatch { label = "Busy_M27", address = PlcAddresses.M_Busy },
         // new BitWatch { label = "MotionDone_M28", address = PlcAddresses.M_MotionDone },

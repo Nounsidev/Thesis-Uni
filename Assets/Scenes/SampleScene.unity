@@ -4920,7 +4920,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: UnityEngine.UI::UnityEngine.UI.AspectRatioFitter
   m_AspectMode: 0
-  m_AspectRatio: 1.8217772
+  m_AspectRatio: 1.824782
 --- !u!114 &348702469
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -30078,7 +30078,7 @@ MonoBehaviour:
   activeLayouts:
   - {fileID: 2022623289}
   allowNonEmptyFallback: 1
-  plcMainController: {fileID: 0}
+  plcMainController: {fileID: 2022623290}
   enqueueImportTaskOnSort: 1
   debugLogs: 1
 --- !u!114 &2022623289
@@ -30192,6 +30192,7 @@ MonoBehaviour:
   pauseAfterDetect: 1
   triggerOnlyOnArrivalSensor: 1
   rearmOnConveyorSensorRisingEdge: 1
+  conveyorArrivalSensorAddress: X001
   duplicateCodeCooldownSeconds: 3
   postDetectCooldownSeconds: 1.5
   debugLogs: 0

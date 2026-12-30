@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.IO;
 using System.Text;
 using UnityEngine;
 using SmartWarehouse.Inventory;
@@ -20,13 +19,16 @@ public class ProductCatalogListManager : MonoBehaviour
     [SerializeField] protected TMP_Dropdown sortDropdown;       // Dropdown for sorting options
     [SerializeField] protected TextMeshProUGUI totalProductDisplay;
 
+    [Header("Export Options")]
+    [SerializeField] protected bool revealInExplorerAfterExport = true;
+
     protected List<ProductRowUI> activeRows = new List<ProductRowUI>();
     [SerializeField] protected RectTransform contentRectTransform;
 
     protected virtual void Awake()
     {
-        exportFileButton.onClick.AddListener(ExportCatalogToExcel);
-        refreshButton.onClick.AddListener(RefreshCatalogDisplay);
+        if (exportFileButton != null) exportFileButton.onClick.AddListener(ExportCatalogToExcel);
+        if (refreshButton != null) refreshButton.onClick.AddListener(RefreshCatalogDisplay);
 
         // Listen for live search updates and sorting changes
         if (searchInputField != null) searchInputField.onValueChanged.AddListener(OnSearchValueChanged);
@@ -35,8 +37,8 @@ public class ProductCatalogListManager : MonoBehaviour
 
     private void OnDestroy()
     {
-        exportFileButton.onClick.RemoveListener(ExportCatalogToExcel);
-        refreshButton.onClick.RemoveListener(RefreshCatalogDisplay);
+        if (exportFileButton != null) exportFileButton.onClick.RemoveListener(ExportCatalogToExcel);
+        if (refreshButton != null) refreshButton.onClick.RemoveListener(RefreshCatalogDisplay);
 
         if (searchInputField != null) searchInputField.onValueChanged.RemoveListener(OnSearchValueChanged);
         if (sortDropdown != null) sortDropdown.onValueChanged.RemoveListener(OnSortValueChanged);
@@ -58,7 +60,8 @@ public class ProductCatalogListManager : MonoBehaviour
 
         if (ProductRegistry.Instance == null) return;
         List<ProductBase> products = ProductRegistry.Instance.GetAllProducts();
-        totalProductDisplay.text = products.Count.ToString();
+        if (totalProductDisplay != null && products != null)
+            totalProductDisplay.text = products.Count.ToString();
 
         if (products == null) return;
 
@@ -134,6 +137,7 @@ public class ProductCatalogListManager : MonoBehaviour
 
     private void ChangeRectTransformSize(float offset)
     {
+        if (contentRectTransform == null) return;
         Vector2 currentOffsetMin = contentRectTransform.offsetMin;
         currentOffsetMin.y = offset;
         contentRectTransform.offsetMin = currentOffsetMin;
@@ -148,22 +152,38 @@ public class ProductCatalogListManager : MonoBehaviour
         List<ProductBase> allProducts = ProductRegistry.Instance.GetAllProducts();
         if (allProducts == null || allProducts.Count == 0) return;
 
+        if (ExportDataManager.Instance == null)
+        {
+            Debug.LogError("[Catalog] ExportDataManager.Instance is missing in the scene.");
+            return;
+        }
+
         StringBuilder csvBuilder = new StringBuilder();
         csvBuilder.AppendLine("Product Name,Custom Code,Labels,Expiry Warning (Days),Stock Warning Threshold");
 
         foreach (var p in allProducts)
         {
             string labelsFormatted = (p.labels != null) ? string.Join(";", p.labels) : "";
-            csvBuilder.AppendLine($"\"{p.productName}\",\"{p.customCode}\",\"{labelsFormatted}\",{p.minDaysBeforeExpiryWarning},{p.minStockWarningThreshold}");
+            string nameEscaped = EscapeCsv(p.productName);
+            string codeEscaped = EscapeCsv(p.customCode);
+            string labelsEscaped = EscapeCsv(labelsFormatted);
+            csvBuilder.AppendLine($"\"{nameEscaped}\",\"{codeEscaped}\",\"{labelsEscaped}\",{p.minDaysBeforeExpiryWarning},{p.minStockWarningThreshold}");
         }
 
-        string fileName = $"Product_Catalog_{System.DateTime.Now:yyyyMMdd_HHmmss}.csv";
-        string filePath = Path.Combine(ProjectPath.GetPath(), fileName);
-        File.WriteAllText(filePath, csvBuilder.ToString(), Encoding.UTF8);
+        string fileName = $"Product_Catalog_{System.DateTime.Now:yyyyMMdd_HHmmss}";
+        if (!ExportDataManager.Instance.ExportText(csvBuilder.ToString(), fileName, "csv", out string filePath, Encoding.UTF8))
+            return;
 
         Debug.Log($"[Catalog] Exported to CSV at: {filePath}");
+
 #if UNITY_EDITOR || UNITY_STANDALONE_WIN
-        System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{filePath}\"");
+        if (revealInExplorerAfterExport)
+            System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{filePath}\"");
 #endif
+    }
+
+    private static string EscapeCsv(string value)
+    {
+        return string.IsNullOrEmpty(value) ? string.Empty : value.Replace("\"", "\"\"");
     }
 }

@@ -26,6 +26,11 @@ namespace SmartWarehouse.Logging
         [Header("UI References")]
         private LogUi logUi;
 
+        [Header("File Path Settings")]
+        [Tooltip("Optional override folder for system_events.log. Leave blank to use Application.persistentDataPath.")]
+        [SerializeField] private string dataPath = "";
+        [SerializeField] private string logFileName = "system_events.log";
+
         [Header("Cloud Sync Settings")]
         [SerializeField] private int logCountBeforeCloudSync = 20;
         private int logsWrittenSinceLastSync = 0;
@@ -46,7 +51,31 @@ namespace SmartWarehouse.Logging
             }
 
             logUi = GetComponent<LogUi>();
-            logFilePath = Path.Combine(Application.persistentDataPath, "system_events.log");
+            ResolveLogFilePath();
+        }
+
+        private void ResolveLogFilePath()
+        {
+            string baseDir = string.IsNullOrWhiteSpace(dataPath)
+                ? Application.persistentDataPath
+                : dataPath.Trim();
+
+            try
+            {
+                if (!Directory.Exists(baseDir))
+                    Directory.CreateDirectory(baseDir);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[LogManager] Could not create custom log directory '{baseDir}', falling back to persistentDataPath: {ex.Message}");
+                baseDir = Application.persistentDataPath;
+            }
+
+            string safeFileName = string.IsNullOrWhiteSpace(logFileName)
+                ? "system_events.log"
+                : logFileName.Trim();
+
+            logFilePath = Path.Combine(baseDir, safeFileName);
         }
 
         public async void LogEvent(LogCategory category, string message)
@@ -63,7 +92,7 @@ namespace SmartWarehouse.Logging
                 logUi.UpdateText(formattedEntry + "\n");
             }
 
-            // 3. Local File Log (Direct Append - already working!)
+            // 3. Local File Log (Direct Append)
             try
             {
                 File.AppendAllText(logFilePath, formattedEntry + "\n");
@@ -88,7 +117,6 @@ namespace SmartWarehouse.Logging
 
             try
             {
-                // Read the actual local log file as raw bytes and sync via cloud helper
                 byte[] fileBytes = File.ReadAllBytes(logFilePath);
                 await CloudFileSaving.SaveBytesAsync(Key.SystemLog, fileBytes);
                 Debug.Log("System log file successfully synced to cloud.");

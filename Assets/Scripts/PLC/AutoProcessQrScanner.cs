@@ -625,7 +625,7 @@ public class AutoProcessQrScanner : MonoBehaviour
         StorageItem scannedItem = ItemReader.ParseItemCode(code);
         if (TransactionManager.Instance != null)
         {
-            TransactionManager.Instance.RecordTransaction(scannedItem, TransactionActionType.IN);
+            TransactionManager.Instance.RecordTransaction(scannedItem, TransactionActionType.IMPORT);
         }
         if (LogManager.Instance != null)
         {

@@ -112,7 +112,7 @@ public class ProductExportManager : MonoBehaviour
             ExportCandidate chosen = candidates[i];
             int plcSlot = targets[i].plcSlotNumber;
 
-            TransactionManager.Instance?.RecordTransaction(chosen.item, TransactionActionType.OUT);
+            TransactionManager.Instance?.RecordTransaction(chosen.item, TransactionActionType.EXPORT);
             LogManager.Instance?.LogEvent(
                 LogCategory.QRScanner_Event,
                 $"Exported '{chosen.item.itemId}' (exp={chosen.expiredDate:yyyy-MM-dd}) from Shelf {chosen.shelf.shelfId}, Slot {plcSlot}.");

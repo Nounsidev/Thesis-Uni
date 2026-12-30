@@ -3,11 +3,17 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using UnityEngine;
+using UnityEngine.UI;
 
 public class LiveProductCatalog : ProductCatalogListManager
 {
     [SerializeField] private SpecificProductUI specificProductPrefab;
     [SerializeField] private ActiveLayout activeLayout;
+
+    [Header("Spacing")]
+    [SerializeField] private float parentRowSpacing = 59.75f;
+    [SerializeField] private float childRowSpacing = 14f;
+    [SerializeField] private float groupGapSpacing = 44f;
 
     public static LiveProductCatalog Instance { get; private set; }
 
@@ -19,6 +25,13 @@ public class LiveProductCatalog : ProductCatalogListManager
     {
         base.Awake();
         Instance = this;
+
+        if (exportFileButton != null)
+        {
+            exportFileButton.onClick.RemoveAllListeners();
+            exportFileButton.gameObject.SetActive(false);
+        }
+
         LoadProduct();
     }
 
@@ -26,6 +39,8 @@ public class LiveProductCatalog : ProductCatalogListManager
     {
         if (activeLayout != null)
             activeLayout.OnStockChanged += HandleStockChanged;
+
+        LoadProduct();
     }
 
     private void OnDisable()
@@ -97,7 +112,6 @@ public class LiveProductCatalog : ProductCatalogListManager
 
     public override void RefreshCatalogDisplay()
     {
-        // 1. Clear old UI elements (both rows and expanded sub-item cards)
         foreach (var row in activeRows)
         {
             if (row != null) Destroy(row.gameObject);
@@ -121,7 +135,6 @@ public class LiveProductCatalog : ProductCatalogListManager
         List<ProductBase> allProducts = ProductRegistry.Instance.GetAllProducts();
         if (allProducts == null) return;
 
-        // 2. Filtering Logic: Only keep products that exist in our warehouse dictionary AND match the search query
         string searchQuery = searchInputField != null ? searchInputField.text.Trim().ToLower() : "";
         List<ProductBase> filteredProducts = new List<ProductBase>();
 
@@ -141,7 +154,6 @@ public class LiveProductCatalog : ProductCatalogListManager
             }
         }
 
-        // 3. Catalog-level Sorting Logic (A-Z / Z-A by Name or Code)
         int sortMode = sortDropdown != null ? sortDropdown.value : 0;
         switch (sortMode)
         {
@@ -159,9 +171,9 @@ public class LiveProductCatalog : ProductCatalogListManager
                 break;
         }
 
-        // 4. Instantiate rows and any expanded sub-item cards (FEFO per SKU dropdown)
-        foreach (var product in filteredProducts)
+        for (int i = 0; i < filteredProducts.Count; i++)
         {
+            ProductBase product = filteredProducts[i];
             List<PlacedItemInfo> placedItems = storageItems[product.customCode];
 
             ProductRowUI rowUI = Instantiate(rowPrefab, contentContainer);
@@ -171,24 +183,61 @@ public class LiveProductCatalog : ProductCatalogListManager
                 activeRows.Add(rowUI);
             }
 
-            if (expandUiList.Contains(product.customCode) && specificProductPrefab != null)
+            bool isExpanded = expandUiList.Contains(product.customCode) && specificProductPrefab != null;
+            bool hasNextProduct = i < filteredProducts.Count - 1;
+
+            if (isExpanded)
             {
                 List<PlacedItemInfo> orderedItems = new List<PlacedItemInfo>(placedItems);
                 orderedItems.Sort((a, b) => CompareExpiryStatus(a, b, product.minDaysBeforeExpiryWarning));
 
-                foreach (var item in orderedItems)
+                for (int j = 0; j < orderedItems.Count; j++)
                 {
                     var subItemUi = Instantiate(specificProductPrefab, contentContainer);
                     if (subItemUi != null)
                     {
-                        subItemUi.SetInfo(item, ProductDateWarningInfo(product, item));
+                        subItemUi.SetInfo(orderedItems[j], ProductDateWarningInfo(product, orderedItems[j]));
                         productUIs.Add(subItemUi);
+
+                        bool isLastChild = j == orderedItems.Count - 1;
+                        float trailingGap = isLastChild
+                            ? (hasNextProduct ? groupGapSpacing : 0f)
+                            : childRowSpacing;
+
+                        ApplyBottomSpacing(subItemUi.gameObject, trailingGap);
                     }
                 }
+            }
+            else if (rowUI != null)
+            {
+                ApplyBottomSpacing(rowUI.gameObject, hasNextProduct ? parentRowSpacing : 0f);
             }
         }
 
         DynamicContainer(contentContainer.childCount);
+        Canvas.ForceUpdateCanvases();
+        if (contentContainer is RectTransform rect)
+            LayoutRebuilder.ForceRebuildLayoutImmediate(rect);
+    }
+
+    private static void ApplyBottomSpacing(GameObject target, float spacing)
+    {
+        if (target == null) return;
+
+        VerticalLayoutGroup group = target.GetComponent<VerticalLayoutGroup>();
+        if (group != null)
+        {
+            group.padding.bottom = Mathf.RoundToInt(spacing);
+            return;
+        }
+
+        LayoutElement spacer = target.GetComponent<LayoutElement>();
+        if (spacer == null)
+            spacer = target.AddComponent<LayoutElement>();
+
+        RectTransform rt = target.GetComponent<RectTransform>();
+        if (rt != null && rt.rect.height > 0f)
+            spacer.preferredHeight = rt.rect.height + spacing;
     }
 
     public void ToggleUiDisplay(string productId)
@@ -230,7 +279,6 @@ public class LiveProductCatalog : ProductCatalogListManager
             if (dateCmp != 0) return dateCmp;
         }
 
-        // Tie-breaker: FIFO (earlier arrival first)
         if (TryParseWarehouseDate(a.item?.arrivedAt, out DateTime arrA) &&
             TryParseWarehouseDate(b.item?.arrivedAt, out DateTime arrB))
         {
@@ -240,7 +288,6 @@ public class LiveProductCatalog : ProductCatalogListManager
         return 0;
     }
 
-    // 0 = Expired, 1 = Expiring Soon, 2 = Healthy, 3 = Missing/Invalid
     private static int GetExpiryStatusRank(string rawDate, int warningDays, out DateTime expiryDate)
     {
         expiryDate = DateTime.MaxValue;

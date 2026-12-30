@@ -696,7 +696,7 @@ public class PlcMainController : MonoBehaviour
         if (activeLayout != null)
         {
             activeLayout.AddToWarehouse(itemToStore, _selectedShelfId, slotIndex);
-            TransactionManager.Instance?.RecordTransaction(itemToStore, TransactionActionType.IN);
+            TransactionManager.Instance?.RecordTransaction(itemToStore, TransactionActionType.IMPORT);
         }
 
         string productId = !string.IsNullOrWhiteSpace(itemToStore.itemId)
@@ -936,13 +936,26 @@ public class PlcMainController : MonoBehaviour
                 productName = product.productName.Trim();
         }
 
-        string expiry = string.IsNullOrWhiteSpace(item.expiredAt) ? "--" : item.expiredAt.Trim();
-        string arrival = string.IsNullOrWhiteSpace(item.arrivedAt) ? "--" : item.arrivedAt.Trim();
+        string expiry = FormatDashedDate(item.expiredAt);
+        string arrival = FormatDashedDate(item.arrivedAt);
 
         if (manualProductIdText != null) manualProductIdText.text = $"Selected Product Id: {itemId}";
         if (manualProductNameText != null) manualProductNameText.text = $"Name: {productName}";
         if (manualExpiryDateText != null) manualExpiryDateText.text = $"Expiry Date: {expiry}";
         if (manualArrivalDateText != null) manualArrivalDateText.text = $"Arrived Date: {arrival}";
+    }
+
+    private static string FormatDashedDate(string rawDate)
+    {
+        if (string.IsNullOrWhiteSpace(rawDate))
+            return "--";
+
+        string trimmed = rawDate.Trim();
+        string digitsOnly = trimmed.Replace("-", "").Replace("/", "");
+        if (digitsOnly.Length == 8 && long.TryParse(digitsOnly, out _))
+            return $"{digitsOnly.Substring(0, 2)}-{digitsOnly.Substring(2, 2)}-{digitsOnly.Substring(4, 4)}";
+
+        return trimmed;
     }
 
     private StorageItem ResolveSlotItem(int shelfId, int slotIndex) => ResolveSlotItem(shelfId, slotIndex, out _);
@@ -1022,7 +1035,7 @@ public class PlcMainController : MonoBehaviour
         }
 
         activeLayout.RemoveFromWarehouse(item, shelfId, slotIndex);
-        TransactionManager.Instance?.RecordTransaction(item, TransactionActionType.OUT);
+        TransactionManager.Instance?.RecordTransaction(item, TransactionActionType.EXPORT);
         LogManager.Instance?.LogEvent(
             LogCategory.QRScanner_Event,
             $"Manual exported '{item.itemId}' from Shelf {shelfId}, Slot {perShelfSlot}.");
@@ -1057,7 +1070,7 @@ public class PlcMainController : MonoBehaviour
         }
 
         activeLayout.RemoveFromWarehouse(item, task.manualShelfId, slotIndex);
-        TransactionManager.Instance?.RecordTransaction(item, TransactionActionType.OUT);
+        TransactionManager.Instance?.RecordTransaction(item, TransactionActionType.EXPORT);
         LogManager.Instance?.LogEvent(
             LogCategory.QRScanner_Event,
             $"Manual exported '{item.itemId}' from Shelf {task.manualShelfId}, Slot {perShelfSlot}.");

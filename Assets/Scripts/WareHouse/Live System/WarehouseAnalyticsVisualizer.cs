@@ -29,6 +29,7 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
 
     [Header("Chart 3: Expiry Status (Pie Chart, Per-SKU Thresholds)")]
     [SerializeField] private RectTransform expiryPieContainer;
+    [SerializeField] private RectTransform expiryLegendContainer;
 
     [Header("Empty State Outline")]
     [SerializeField] private Color emptyOutlineColor = new Color(0.55f, 0.60f, 0.70f, 0.75f);
@@ -53,6 +54,9 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
         new Color(0.58f, 0.44f, 0.86f),
         new Color(0.35f, 0.76f, 0.82f),
     };
+
+    [Header("Debug")]
+    [SerializeField] private bool logExpiryDebug = false;
 
     private void OnEnable()
     {
@@ -87,7 +91,7 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
             ClearAllCharts();
             RenderEmptyOutline(occupancyPieContainer, null, $"Occupancy: {emptyChartLabel}");
             RenderEmptyOutline(productShareContainer, productLegendContainer, $"Product Share: {emptyChartLabel}");
-            RenderEmptyOutline(expiryPieContainer, null, $"Expiry: {emptyChartLabel}");
+            RenderEmptyOutline(expiryPieContainer, expiryLegendContainer, $"Expiry: {emptyChartLabel}");
             UpdateSummaryText(0, 0, expiryBuckets);
             return;
         }
@@ -128,6 +132,15 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
             }
         }
 
+        if (logExpiryDebug)
+        {
+            Debug.Log(
+                $"[WarehouseAnalyticsVisualizer] Occupied={totalOccupied}, Capacity={totalCapacity}, " +
+                $"Expiry=[Exp:{expiryBuckets["Expired"]}, Soon:{expiryBuckets["Expiring Soon"]}, " +
+                $"OK:{expiryBuckets["Healthy"]}, Inv:{expiryBuckets["Missing/Invalid"]}, Unmapped:{expiryBuckets["Unmapped SKU"]}]"
+            );
+        }
+
         int totalEmpty = Math.Max(totalCapacity - totalOccupied, 0);
 
         BuildOccupancyPie(totalOccupied, totalEmpty);
@@ -142,6 +155,7 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
         ClearChildren(productShareContainer);
         ClearChildren(productLegendContainer);
         ClearChildren(expiryPieContainer);
+        ClearChildren(expiryLegendContainer);
     }
 
     private void UpdateSummaryText(int totalOccupied, int totalCapacity, Dictionary<string, int> buckets)
@@ -184,9 +198,31 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
         if (string.IsNullOrWhiteSpace(expiredAt))
             return "Missing/Invalid";
 
-        string[] formats = { "yyyy-MM-dd", "yyyy/MM/dd", "dd/MM/yyyy", "yyyy-MM-ddTHH:mm:ss" };
-        if (!DateTime.TryParseExact(expiredAt.Trim(), formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime expDate)
-            && !DateTime.TryParse(expiredAt.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out expDate))
+        string raw = expiredAt.Trim();
+        string[] formats =
+        {
+            "ddMMyy",
+            "ddMMyyyy",
+            "yyyy-MM-dd",
+            "yyyy/MM/dd",
+            "dd/MM/yyyy",
+            "dd-MM-yyyy",
+            "MM/dd/yyyy",
+            "yyyy-MM-ddTHH:mm:ss",
+            "yyyy-MM-ddTHH:mm:ss.fff",
+            "yyyy-MM-dd HH:mm:ss",
+        };
+
+        DateTime expDate;
+        if (DateTime.TryParseExact(raw, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out expDate))
+        {
+            // Parsed via exact format.
+        }
+        else if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out DateTimeOffset dto))
+        {
+            expDate = dto.LocalDateTime;
+        }
+        else if (!DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out expDate))
         {
             return "Missing/Invalid";
         }
@@ -200,7 +236,7 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
     private void BuildOccupancyPie(int occupied, int empty)
     {
         ClearChildren(occupancyPieContainer);
-        if (occupancyPieContainer == null || pieSlicePrefab == null) return;
+        if (!ValidatePieReferences(occupancyPieContainer, "occupancyPieContainer")) return;
 
         int total = occupied + empty;
         if (total <= 0)
@@ -222,7 +258,7 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
     {
         ClearChildren(productShareContainer);
         ClearChildren(productLegendContainer);
-        if (productShareContainer == null || pieSlicePrefab == null) return;
+        if (!ValidatePieReferences(productShareContainer, "productShareContainer")) return;
 
         int total = skuCounts.Values.Sum();
         if (total <= 0)
@@ -246,14 +282,8 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
     private void BuildExpiryPie(Dictionary<string, int> buckets)
     {
         ClearChildren(expiryPieContainer);
-        if (expiryPieContainer == null || pieSlicePrefab == null) return;
-
-        int total = buckets.Values.Sum();
-        if (total <= 0)
-        {
-            RenderEmptyOutline(expiryPieContainer, null, $"Expiry: {emptyChartLabel}");
-            return;
-        }
+        ClearChildren(expiryLegendContainer);
+        if (!ValidatePieReferences(expiryPieContainer, "expiryPieContainer")) return;
 
         var slices = new List<(string label, int count, Color color)>
         {
@@ -264,14 +294,40 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
             ("Unmapped SKU", buckets.TryGetValue("Unmapped SKU", out int unm) ? unm : 0, unmappedSkuColor),
         };
 
-        RenderPieSlices(slices, total, expiryPieContainer, null);
+        int total = slices.Sum(s => s.count);
+        if (total <= 0)
+        {
+            RenderEmptyOutline(expiryPieContainer, expiryLegendContainer, $"Expiry: {emptyChartLabel}");
+            return;
+        }
+
+        RenderPieSlices(slices, total, expiryPieContainer, expiryLegendContainer);
+    }
+
+    private bool ValidatePieReferences(RectTransform container, string fieldName)
+    {
+        if (pieSlicePrefab == null)
+        {
+            Debug.LogWarning($"[WarehouseAnalyticsVisualizer] pieSlicePrefab is not assigned; cannot render {fieldName}.", this);
+            return false;
+        }
+
+        if (container == null)
+        {
+            Debug.LogWarning($"[WarehouseAnalyticsVisualizer] {fieldName} is not assigned.", this);
+            return false;
+        }
+
+        return true;
     }
 
     private void RenderEmptyOutline(RectTransform pieContainer, RectTransform legendContainer, string legendText)
     {
-        if (pieContainer == null || pieSlicePrefab == null) return;
+        if (!ValidatePieReferences(pieContainer, pieContainer != null ? pieContainer.name : "pieContainer")) return;
 
         GameObject ringObj = Instantiate(pieSlicePrefab, pieContainer);
+        ringObj.transform.localScale = Vector3.one;
+
         Image img = ringObj.GetComponent<Image>();
         if (img != null)
         {
@@ -280,12 +336,19 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
             img.fillOrigin = (int)Image.Origin360.Top;
             img.fillClockwise = true;
             img.fillAmount = 1f;
-            img.color = new Color(emptyOutlineColor.r, emptyOutlineColor.g, emptyOutlineColor.b, emptyFillAlpha);
+            float alpha = Mathf.Max(emptyFillAlpha, 0.12f);
+            img.color = new Color(emptyOutlineColor.r, emptyOutlineColor.g, emptyOutlineColor.b, alpha);
         }
 
         RectTransform sliceRt = ringObj.GetComponent<RectTransform>();
         if (sliceRt != null)
+        {
+            sliceRt.anchorMin = Vector2.zero;
+            sliceRt.anchorMax = Vector2.one;
+            sliceRt.offsetMin = Vector2.zero;
+            sliceRt.offsetMax = Vector2.zero;
             sliceRt.localEulerAngles = Vector3.zero;
+        }
 
         Outline outline = ringObj.GetComponent<Outline>();
         if (outline != null)
@@ -294,7 +357,7 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
             outline.enabled = true;
         }
 
-        if (legendContainer != null && legendEntryPrefab != null)
+        if (legendContainer != null && legendContainer != pieContainer && legendEntryPrefab != null)
         {
             GameObject entry = Instantiate(legendEntryPrefab, legendContainer);
             Image swatch = entry.GetComponentInChildren<Image>();
@@ -318,6 +381,8 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
             float share = (float)slice.count / total;
 
             GameObject sliceObj = Instantiate(pieSlicePrefab, pieContainer);
+            sliceObj.transform.localScale = Vector3.one;
+
             Image img = sliceObj.GetComponent<Image>();
             if (img != null)
             {
@@ -331,11 +396,17 @@ public class WarehouseAnalyticsVisualizer : MonoBehaviour
 
             RectTransform sliceRt = sliceObj.GetComponent<RectTransform>();
             if (sliceRt != null)
+            {
+                sliceRt.anchorMin = Vector2.zero;
+                sliceRt.anchorMax = Vector2.one;
+                sliceRt.offsetMin = Vector2.zero;
+                sliceRt.offsetMax = Vector2.zero;
                 sliceRt.localEulerAngles = new Vector3(0f, 0f, -angle);
+            }
 
             angle += share * 360f;
 
-            if (legendContainer != null && legendEntryPrefab != null)
+            if (legendContainer != null && legendContainer != pieContainer && legendEntryPrefab != null)
             {
                 GameObject entry = Instantiate(legendEntryPrefab, legendContainer);
                 Image swatch = entry.GetComponentInChildren<Image>();
